@@ -823,7 +823,7 @@ async function main() {
       'document.querySelector(\'[data-test="sidebar"]\').getBoundingClientRect().width',
     )
 
-    // Two states, 56px and 240px (--rail / --rail-expanded). A change alone would pass if the toggle merely
+    // Two default states, 56px and 240px. A change alone would pass if the toggle merely
     // nudged something, so the two values are pinned as well.
     const sorted = [widthBefore, widthAfter].sort((a, b) => a - b)
     check(

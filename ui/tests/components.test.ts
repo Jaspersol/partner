@@ -1469,6 +1469,34 @@ describe('side bar', () => {
     expect(wrapper.find('[data-test="tab-会话"]').classes()).not.toContain('active')
     expect(wrapper.find('[data-test="sidebar"]').classes()).toContain('is-collapsed')
   })
+
+  it('resizes within the available width and stops when the pointer is released', async () => {
+    const wrapper = mount(SideBar, {
+      props: { items: [], active: '', collapsed: false, shellWidthRem: 60 },
+    })
+    const sidebar = wrapper.get<HTMLElement>('[data-test="sidebar"]')
+    const handle = wrapper.get<HTMLElement>('[role="separator"]')
+    const pointer = (type: string, clientX: number) => handle.trigger(type, { pointerId: 1, clientX })
+
+    await pointer('pointerdown', 240)
+    expect(handle.element.hasPointerCapture(1)).toBe(true)
+    await pointer('pointermove', 400)
+    expect(sidebar.element.style.inlineSize).toBe('18rem')
+    await pointer('pointermove', 210)
+    expect(Number(handle.attributes('aria-valuenow'))).toBeLessThan(15)
+    await pointer('pointermove', 0)
+    expect(sidebar.element.style.inlineSize).toBe('10rem')
+    await pointer('pointerup', 0)
+    await pointer('pointermove', 400)
+    expect(sidebar.element.style.inlineSize).toBe('10rem')
+
+    await handle.trigger('keydown', { key: 'ArrowRight' })
+    expect(sidebar.element.style.inlineSize).toBe('10.5rem')
+    await wrapper.setProps({ collapsed: true })
+    expect(wrapper.find('[role="separator"]').exists()).toBe(false)
+    await wrapper.setProps({ collapsed: false })
+    expect(sidebar.element.style.inlineSize).toBe('10.5rem')
+  })
 })
 
 describe('composer', () => {

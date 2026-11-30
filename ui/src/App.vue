@@ -93,7 +93,7 @@ const active = ref('session')
  * </para>
  */
 const userWantsSidebar = ref(false)
-const { railOnly } = useRailOnlyMode()
+const { railOnly, shellWidthRem } = useRailOnlyMode()
 const sidebarCollapsed = computed(() => userWantsSidebar.value || railOnly.value)
 const summary = ref<QueueSummary | null>(null)
 /**
@@ -460,12 +460,13 @@ onUnmounted(() => {
 
 <template>
   <div class="app">
-    <div class="body" :class="{ 'is-sidebar-collapsed': sidebarCollapsed }">
+    <div class="body">
       <SideBar
         :items="NAV"
         :active="active"
         :collapsed="sidebarCollapsed"
         :toggle-hidden="railOnly"
+        :shell-width-rem="shellWidthRem"
         @select="select"
         @update:collapsed="userWantsSidebar = $event"
       />

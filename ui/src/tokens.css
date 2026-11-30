@@ -94,7 +94,6 @@
 
   /* ---- layout ---------------------------------------------------------------------------------- */
   --rail: 3.5rem;
-  --rail-expanded: 15rem;
   --column: 46rem; /* the one reading column: conversation, memory list */
   --column-form: 44rem; /* settings content */
 

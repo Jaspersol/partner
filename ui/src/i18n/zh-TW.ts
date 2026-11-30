@@ -11,6 +11,7 @@ const zhTW: Record<string, string> = {
   'nav.views': '檢視導覽',
   'nav.expand': '展開側欄',
   'nav.collapse': '收合側欄',
+  'nav.resize': '調整側欄寬度',
 
   'app.unsavedLeave': '目前頁面有未儲存的變更，離開後將會捨棄。確定要繼續嗎？',
   'app.connecting': '連線中…',

@@ -17,6 +17,7 @@ const en: Record<string, string> = {
   'nav.views': 'View navigation',
   'nav.expand': 'Expand sidebar',
   'nav.collapse': 'Collapse sidebar',
+  'nav.resize': 'Resize sidebar',
 
   'app.unsavedLeave': 'This page has unsaved changes. Leaving now will discard them. Continue?',
   'app.connecting': 'Connecting…',

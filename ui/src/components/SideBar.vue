@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { nextTick, ref } from 'vue'
+import { computed, nextTick, ref, useId, watch } from 'vue'
 import type { IconName } from '../icons'
+import { remSize } from '../narrow'
 import { isActivationKey, rovingTarget } from '../rovingFocus'
 import { t } from '../i18n'
 import Icon from './Icon.vue'
@@ -21,12 +22,67 @@ const props = defineProps<{
   collapsed: boolean
   /** The window is too narrow for the sidebar to open at all, so the toggle is not offered. */
   toggleHidden?: boolean | undefined
+  shellWidthRem?: number | null
 }>()
 
 const emit = defineEmits<{
   select: [key: string]
   'update:collapsed': [value: boolean]
 }>()
+
+const sidebarId = useId()
+const minWidth = 10
+const preferredWidth = ref(15)
+const maxWidth = computed(() => Math.max(minWidth, Math.min(24, (props.shellWidthRem ?? Infinity) * 0.3)))
+const width = computed(() => clampWidth(preferredWidth.value))
+let drag: { pointerId: number; startX: number; startWidth: number; pixelsPerRem: number } | null = null
+
+watch(() => props.collapsed, () => { drag = null })
+
+function clampWidth(value: number): number {
+  return Math.min(Math.max(value, minWidth), maxWidth.value)
+}
+
+function startResize(event: PointerEvent): void {
+  if (event.button !== 0 || drag !== null) return
+  const edge = event.currentTarget as HTMLElement
+  edge.setPointerCapture(event.pointerId)
+  drag = { pointerId: event.pointerId, startX: event.clientX, startWidth: width.value, pixelsPerRem: remSize() }
+}
+
+function resize(event: PointerEvent): void {
+  if (drag === null || drag.pointerId !== event.pointerId) return
+  preferredWidth.value = clampWidth(drag.startWidth + (event.clientX - drag.startX) / drag.pixelsPerRem)
+}
+
+function finishResize(event: PointerEvent): void {
+  if (drag?.pointerId === event.pointerId) drag = null
+}
+
+function resizeWithKeyboard(event: KeyboardEvent): void {
+  if (event.altKey || event.ctrlKey || event.metaKey) return
+
+  let nextWidth: number
+  switch (event.key) {
+    case 'ArrowLeft':
+      nextWidth = width.value - 0.5
+      break
+    case 'ArrowRight':
+      nextWidth = width.value + 0.5
+      break
+    case 'Home':
+      nextWidth = minWidth
+      break
+    case 'End':
+      nextWidth = maxWidth.value
+      break
+    default:
+      return
+  }
+
+  preferredWidth.value = clampWidth(nextWidth)
+  event.preventDefault()
+}
 
 /**
  * One tab stop, arrows to move.
@@ -65,21 +121,14 @@ function choose(index: number): void {
 </script>
 
 <template>
-  <!--
-    A floating glass rail, inset from the window edge so the page reads as a surface behind it.
-
-    <para>
-    The obvious alternative was a panel that peeks open on hover. It is the wrong shape: the pointer sits on
-    the track, so anything that widens the track grows *under* the cursor and the content under it reflows. So
-    the rail is a rail, and one button opens it.
-    </para>
-
-    <para>
-    Navigation and nothing else: an action a reader cannot act on is a false promise on a rail.
-    </para>
-  -->
-  <nav class="sidebar g-float" :class="{ 'is-collapsed': collapsed }" data-test="sidebar" :aria-label="t('nav.main')">
-    <!-- The one place the sidebar is opened and closed (Ctrl+B does the same). -->
+  <nav
+    :id="sidebarId"
+    class="sidebar g-float"
+    :class="{ 'is-collapsed': collapsed }"
+    :style="{ inlineSize: collapsed ? undefined : `${width}rem` }"
+    data-test="sidebar"
+    :aria-label="t('nav.main')"
+  >
     <div class="brand">
       <button
         v-if="toggleHidden !== true"
@@ -113,11 +162,31 @@ function choose(index: number): void {
         <span class="nav-label">{{ item.label }}</span>
       </li>
     </ul>
+
+    <div
+      v-if="!collapsed"
+      class="resize-edge"
+      role="separator"
+      tabindex="0"
+      aria-orientation="vertical"
+      :aria-label="t('nav.resize')"
+      :aria-controls="sidebarId"
+      :aria-valuemin="minWidth"
+      :aria-valuemax="maxWidth"
+      :aria-valuenow="width"
+      @pointerdown="startResize"
+      @pointermove="resize"
+      @pointerup="finishResize"
+      @pointercancel="finishResize"
+      @lostpointercapture="finishResize"
+      @keydown="resizeWithKeyboard"
+    />
   </nav>
 </template>
 
 <style scoped>
 .sidebar {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
@@ -202,7 +271,25 @@ function choose(index: number): void {
   text-overflow: ellipsis;
 }
 
+.resize-edge {
+  position: absolute;
+  inset-block: var(--space-2);
+  inset-inline-end: -0.375rem;
+  inline-size: 0.75rem;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+}
+
+@media (pointer: coarse) {
+  .resize-edge {
+    inset-inline-end: -0.75rem;
+    inline-size: 1.5rem;
+  }
+}
+
 .sidebar.is-collapsed {
+  inline-size: var(--rail);
   padding-inline: var(--space-2);
   align-items: center;
 }

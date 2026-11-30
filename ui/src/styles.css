@@ -12,31 +12,36 @@
  */
 
 
-/* Scrollbars are part of the layout, so they get a budget. WebView2 draws a classic Windows scrollbar that
-   takes ~17px of width the moment it appears, which is a 17px shortfall in the middle of a line of text
-   sitting next to a scrollbar and not in one sitting next to nothing. Slimming them costs nothing and gives
-   the remaining inner scrollers (code blocks, the composer's queue list) back most of that width. */
-* {
-  scrollbar-width: thin;
-  scrollbar-color: color-mix(in srgb, var(--text) 22%, transparent) transparent;
-}
+/* In WebView2, scrollbar-width and scrollbar-color override the pseudo-elements when set to non-auto values. */
+@media (forced-colors: none) {
+  @supports selector(::-webkit-scrollbar) {
+    *::-webkit-scrollbar {
+      width: 0.3125rem;
+      height: 0.3125rem;
+    }
 
-*::-webkit-scrollbar {
-  inline-size: 0.625rem;
-  block-size: 0.625rem;
-}
+    *::-webkit-scrollbar-track,
+    *::-webkit-scrollbar-corner {
+      background: transparent;
+    }
 
-*::-webkit-scrollbar-track {
-  background: transparent;
-}
+    *::-webkit-scrollbar-thumb {
+      border-radius: var(--radius-pill);
+      background: color-mix(in srgb, var(--text) 14%, transparent);
+    }
 
-*::-webkit-scrollbar-thumb {
-  border-radius: var(--radius-lg);
-  background: color-mix(in srgb, var(--text) 22%, transparent);
-}
+    *::-webkit-scrollbar-thumb:hover,
+    *::-webkit-scrollbar-thumb:active {
+      background: color-mix(in srgb, var(--text) 28%, transparent);
+    }
+  }
 
-*::-webkit-scrollbar-thumb:hover {
-  background: color-mix(in srgb, var(--text) 34%, transparent);
+  @supports not selector(::-webkit-scrollbar) {
+    * {
+      scrollbar-width: thin;
+      scrollbar-color: color-mix(in srgb, var(--text) 14%, transparent) transparent;
+    }
+  }
 }
 
 * {
@@ -495,25 +500,18 @@ h3 {
 
 .app {
   block-size: 100dvb;
-  /* The narrow breakpoints query this, not .body: a container cannot style itself, and collapsing the
-     sidebar track is a change to .body's own columns. */
   container-type: inline-size;
   container-name: shell;
 }
 
-/* Sidebar on the left, the stage (page + status line) on the right. The sidebar column includes its own
-   12px outer margin, so the numbers below are the visible width plus that margin. */
+/* The first column follows the sidebar's width and margin. The stage fills the remaining space. */
 .body {
   display: grid;
-  grid-template-columns: minmax(0, calc(var(--rail-expanded) + var(--space-3))) minmax(0, 1fr);
+  grid-template-columns: auto minmax(0, 1fr);
   block-size: 100%;
   min-block-size: 0;
   container-type: inline-size;
   container-name: body;
-}
-
-.body.is-sidebar-collapsed {
-  grid-template-columns: minmax(0, calc(var(--rail) + var(--space-3))) minmax(0, 1fr);
 }
 
 .stage {

@@ -8,6 +8,7 @@ const zhCN = {
   'nav.views': '视图导航',
   'nav.expand': '展开侧栏',
   'nav.collapse': '收起侧栏',
+  'nav.resize': '调整侧栏宽度',
 
   'app.unsavedLeave': '当前页面有未保存的更改，离开后将被丢弃。确定继续吗？',
   'app.connecting': '连接中…',
