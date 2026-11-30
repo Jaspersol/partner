@@ -429,7 +429,7 @@ public sealed class DesktopActTool(
         + "scroll 需要 scrollDelta（**格数**：正数向上滚，负数向下滚，一次 3 格比较合适）；"
         + "scrollIntoView 只需 elementId（由控件自己报距离，不用猜滚多少）；drag 需要 x/y + toX/toY。"
         + "执行前会重新观察并核对目标是否仍是同一个窗口/控件。"
-        + "回执或附图足以确认目标时即可结束。投递可能已发生且证据不足时，只读复查目标状态。"
+        + "已有一项证据表明目标已达成即可继续。投递可能已发生且证据不足时，最多做一次定向只读复查。"
         + "默认仅在校验未确认效果时尝试附图（含网格与标记，mediaId 可供 px/py 使用）；feedback=auto 为可验证的动作附图；feedback=off 关闭附图。",
         """
         {"type":"object","properties":{

@@ -1,4 +1,5 @@
 using System.Globalization;
+using Partner.Core.Agent.Delegation;
 using Partner.Core.Agent.Hooks;
 using Partner.Core.Agent.Llm;
 using Partner.Core.Agent.Tools;
@@ -261,6 +262,7 @@ public sealed class AgentTurnRunner
                 var userLoggedHere = messageAlreadyLogged;
                 var systemLogged = false;
                 var fileRetryBlocked = false;
+                var reportAccepted = false;
 
                 // The budget the toolset earns: a desktop turn gets room to look-act-look dozens of times,
                 // a plain chat turn never notices the difference (it ends when the answer is written).
@@ -436,6 +438,7 @@ public sealed class AgentTurnRunner
                             await _session.AppendAsync(
                                 Event(SessionEventKind.ToolResult, item.Source, result.Content, item, resultMeta),
                                 CancellationToken.None).ConfigureAwait(false);
+                            reportAccepted |= item.Source == InputSource.Agent && call.Name == TaskReportTool.ToolName && result.Ok;
 
                             // Counted here, not in the tool: `Ok == false` means the call did not happen the way
                             // it was asked to. A command that ran and exited non-zero is a *result*, not a broken
@@ -482,6 +485,12 @@ public sealed class AgentTurnRunner
                     await _session.AppendAsync(Event(SessionEventKind.StepEnd, item.Source, $"step {steps}", item), ct)
                         .ConfigureAwait(false);
 
+                    if (reportAccepted)
+                    {
+                        reason = TurnEndReason.Completed;
+                        break;
+                    }
+
                     if (response.ToolCalls.Count == 0)
                     {
                         reason = response.FinishReason == "length" ? TurnEndReason.MaxTokens : TurnEndReason.Completed;
@@ -495,7 +504,7 @@ public sealed class AgentTurnRunner
                     }
                 }
 
-                if (steps >= budget)
+                if (steps >= budget && !reportAccepted)
                 {
                     // Budget exhausted with work still pending: still a budget reason, tagged for diagnosis.
                     reason = TurnEndReason.MaxTokens;

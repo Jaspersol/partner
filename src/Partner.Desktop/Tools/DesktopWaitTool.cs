@@ -40,7 +40,7 @@ public sealed class DesktopWaitTool(DesktopAutomation automation) : ITool
         "desktop_wait",
         "等待桌面上的一个条件，最多 5 秒：控件出现（kind=element，entityId + elementId）、窗口出现或消失在列表里"
         + "（kind=window，titleContains）、画面停止变化（kind=stillFrame，entityId；两帧哈希相同才算稳）。"
-        + "只读。核实动作结果时优先等待相关控件或窗口。stillFrame 用于等待界面停止重绘，持续刷新的窗口可能一直变化。",
+        + "只读。核实动作结果时等待与目标直接相关的控件或窗口。stillFrame 仅用于需要画面稳定的操作，无法确认应用动作的结果。",
         """
         {"type":"object","properties":{
           "kind":{"type":"string","enum":["element","window","stillFrame"]},

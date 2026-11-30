@@ -335,7 +335,6 @@ public sealed class AgentDelegationTests : ApiFixture, IDisposable
         for (var round = 1; round <= 5; round++)
         {
             sub.Add(Report($"r{round}", false, $"没找到 a.txt（第{round}次）"));
-            sub.Add(Say("失败了"));
         }
 
         _llm.Main = new ScriptedLlmClient([Delegate("m1"), Say("交出去了"), Say("抱歉，读不到：没找到 a.txt")]);

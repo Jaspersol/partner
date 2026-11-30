@@ -44,7 +44,7 @@ public sealed class JobEngineTests : IAsyncLifetime
     private static LlmResponse Say(string text) => new(text, Array.Empty<LlmToolCall>(), "stop");
 
     private static LlmResponse Succeed(string id) => Call(
-        id, TaskReportTool.ToolName, """{"status":"success","summary":"搞定","evidence":"校验：画面已变化"}""");
+        id, TaskReportTool.ToolName, """{"status":"success","summary":"搞定","evidence":"已观察到记事本窗口"}""");
 
     private static LlmResponse Fail(string id, string error, bool retryable = true) => Call(
         id,
@@ -85,18 +85,41 @@ public sealed class JobEngineTests : IAsyncLifetime
     private static JobSpec Spec(int rounds = 5, TimeSpan? deadline = null) =>
         new("job-1", "打开记事本", "用户在忙", rounds, deadline);
 
-    [Fact]
-    public async Task A_round_that_reports_success_with_evidence_ends_the_job()
+    [Theory]
+    [InlineData(2)]
+    [InlineData(8)]
+    public async Task A_round_that_reports_success_with_evidence_ends_the_job(int maxSteps)
     {
-        var llm = new ScriptedLlmClient([Call("a", "act"), Succeed("b"), Say("好了")]);
-        var (engine, _, _) = Build(llm);
+        var llm = new ScriptedLlmClient([Call("a", "act"), Succeed("b"), Call("extra", "act")]);
+        var (engine, _, session) = Build(llm, options: new AgentTurnOptions { MaxSteps = maxSteps });
 
         var outcome = await engine.RunAsync(Spec(), CancellationToken.None);
 
         Assert.True(outcome.Completed);
         Assert.Equal(1, outcome.Rounds);
         Assert.Equal("搞定", outcome.Summary);
+        Assert.Equal(1, llm.Remaining);
+        await foreach (var entry in session.ReadAsync(1, 100))
+        {
+            if (entry.Kind == SessionEventKind.TurnEnd)
+                Assert.Equal(TurnEndReason.Completed, entry.Meta!["reason"]);
+        }
         Assert.Contains("已完成", outcome.ToMessage("job-1", "桌面操控", "打开记事本").Split('\n')[0]);
+    }
+
+    [Fact]
+    public async Task A_rejected_report_can_be_corrected_in_the_same_round()
+    {
+        var llm = new ScriptedLlmClient([
+            Call("invalid", TaskReportTool.ToolName, """{"status":"success","summary":"搞定"}"""),
+            Succeed("corrected"), Call("extra", "act")]);
+        var (engine, _, _) = Build(llm);
+
+        var outcome = await engine.RunAsync(Spec(), CancellationToken.None);
+
+        Assert.True(outcome.Completed);
+        Assert.Equal(1, outcome.Rounds);
+        Assert.Equal(1, llm.Remaining);
     }
 
     [Fact]
@@ -363,7 +386,6 @@ public sealed class JobEngineTests : IAsyncLifetime
         {
             script.Add(Call($"c{round}", "act", """{"kind":"leftClick"}"""));
             script.Add(Fail($"r{round}", $"第{round}次找不到按钮"));
-            script.Add(Say("失败了"));
         }
 
         var (engine, _, _) = Build(new ScriptedLlmClient(script));
@@ -438,6 +460,7 @@ public sealed class JobEngineTests : IAsyncLifetime
         Assert.Equal(JobCategories.ReportedImpossible, outcome.Category);
         Assert.Equal(1, outcome.Rounds);
         Assert.Contains("文件确实不存在", outcome.Error);
+        Assert.Equal(1, llm.Remaining);
     }
 
     [Fact]

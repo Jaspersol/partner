@@ -28,9 +28,9 @@ public sealed class TaskReportTool : ITool
 
     public ToolSpec Spec { get; } = new(
         ToolName,
-        "结束本轮时必须调用：报告任务成功还是失败。成功要写 evidence（依据）；失败要写 error（具体错误）。"
-        + "如果确认再试也不会成功，加 retryable=false。调用之后不要再调用其他工具。",
-        """{"type":"object","properties":{"status":{"type":"string","enum":["success","failed"]},"summary":{"type":"string","description":"结果；失败时写做到了哪一步"},"evidence":{"type":"string","description":"依据：最后一次校验结果、截图编号、读到的原文位置"},"error":{"type":"string","description":"失败时的具体错误"},"retryable":{"type":"boolean","description":"确认再试也不会成功时填 false"}},"required":["status","summary"]}""");
+        "任务完成或本轮无法继续时，单独调用此工具结束本轮。成功引用已有的 evidence，失败写明 error。"
+        + "无需为汇报追加验证。如果确认再试也不会成功，加 retryable=false。",
+        """{"type":"object","properties":{"status":{"type":"string","enum":["success","failed"]},"summary":{"type":"string","description":"结果或已完成的步骤"},"evidence":{"type":"string","description":"已有的相关依据，例如工具回执、观察结果、截图编号或原文位置"},"error":{"type":"string","description":"失败时的具体错误"},"retryable":{"type":"boolean","description":"确认再试也不会成功时填 false"}},"required":["status","summary"]}""");
 
     /// <summary>The last report of the current round, or null when the round has not reported.</summary>
     public TaskReport? Latest
