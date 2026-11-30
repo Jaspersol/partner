@@ -4,12 +4,6 @@ namespace Partner.Desktop.Interop;
 
 /// <summary>
 /// The Win32 surface used for window enumeration, foreground control, input injection and GDI capture.
-/// <para>
-/// Capture uses GDI (<c>PrintWindow</c> with a screen-DC <c>BitBlt</c> fallback) rather than
-/// <c>Windows.Graphics.Capture</c>: the Windows SDK projection exposes no
-/// <c>GraphicsCaptureItem.CreateFromWindowId</c> / <c>Win32Interop</c>, so WGC would require hand-written
-/// COM interop plus a D3D11 device.
-/// </para>
 /// </summary>
 internal static class NativeMethods
 {
@@ -18,6 +12,17 @@ internal static class NativeMethods
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool EnumWindows(EnumWindowsProc callback, nint lParam);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool EnumChildWindows(nint parent, EnumWindowsProc callback, nint lParam);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool IsWindowEnabled(nint hWnd);
+
+    [DllImport("user32.dll")]
+    internal static extern int GetDlgCtrlID(nint hWnd);
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -89,6 +94,12 @@ internal static class NativeMethods
 
     [DllImport("user32.dll")]
     internal static extern int GetSystemMetrics(int index);
+
+    internal delegate bool MonitorEnumProc(nint monitor, nint dc, in Rect bounds, nint data);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool EnumDisplayMonitors(nint dc, nint clip, MonitorEnumProc callback, nint data);
 
     // The bounding box of every monitor in one coordinate space — the space SendInput's absolute mouse
     // coordinates are normalized against.
@@ -172,6 +183,13 @@ internal static class NativeMethods
 
     [DllImport("user32.dll", SetLastError = true)]
     internal static extern nint GetDC(nint hWnd);
+
+    [DllImport("user32.dll")]
+    internal static extern nint GetWindowDC(nint hWnd);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool GetWindowDisplayAffinity(nint hWnd, out uint affinity);
 
     [DllImport("user32.dll")]
     internal static extern int ReleaseDC(nint hWnd, nint hdc);

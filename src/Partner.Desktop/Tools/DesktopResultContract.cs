@@ -26,6 +26,7 @@ public static class DesktopResultContract
     public const string PostedUnverified = "posted_unverified";
     public const string DeliveredVerified = "delivered_verified";
     public const string DeliveryUncertain = "delivery_uncertain";
+    public const string AlreadySatisfied = "ALREADY_SATISFIED";
 
     public const string RetrySafe = "safe";
     public const string RetryUnsafe = "unsafe";
@@ -52,23 +53,29 @@ public static class DesktopResultContract
             return (CodeForGuard(action.GuardReason), NotDelivered, RetrySafe);
         }
 
+        if (action.AlreadySatisfied)
+        {
+            return (AlreadySatisfied, NotDelivered, RetrySafe);
+        }
+
         var injection = action.Injection;
         if (injection is null)
         {
             return (Ok, NotDelivered, RetrySafe);
         }
 
-        if (!injection.Posted)
+        if (action.PostVerify?.Decision == VerifyDecision.AnyChange
+            && (injection.Evidence == DeliveryEvidence.Posted || action.Kind == ActionKind.Media && injection.Evidence == DeliveryEvidence.Unknown))
         {
-            // Part of a batch was inserted: a key or a click may have landed even though the call failed.
-            return injection.Delivered > 0
-                ? (Timeout, DeliveryUncertain, RetryUnsafe)
-                : (Timeout, NotDelivered, RetrySafe);
+            return (Ok, DeliveredVerified, RetryUnsafe);
         }
 
-        return action.PostVerify?.Decision == VerifyDecision.AnyChange
-            ? (Ok, DeliveredVerified, RetryUnsafe)
-            : (Ok, PostedUnverified, RetryUnsafe);
+        return injection.Evidence switch
+        {
+            DeliveryEvidence.Posted => (Ok, PostedUnverified, RetryUnsafe),
+            DeliveryEvidence.Unknown => (Timeout, DeliveryUncertain, RetryUnsafe),
+            _ => (Timeout, NotDelivered, RetrySafe),
+        };
     }
 
     /// <summary>
@@ -108,7 +115,9 @@ public static class DesktopResultContract
 
     private static string CodeForGuard(string? reason) => reason switch
     {
-        "no_observation" or "entity_not_found" or "stale_element" => StaleRef,
+        "no_observation" or "entity_not_found" or "stale_element" or "快捷键绑定已变化" => StaleRef,
+        "ambiguous_media_session" or "ambiguous_media_control" => AmbiguousTarget,
+        "指定控件与媒体动作不匹配" => InvalidArgs,
         "window_gone" => NotFound,
         "app_unresponsive" => AppUnresponsive,
         "Expired" or "GenerationMismatch" or "DigestMismatch" => StaleRef,

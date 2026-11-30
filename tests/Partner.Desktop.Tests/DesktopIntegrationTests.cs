@@ -119,11 +119,9 @@ public sealed class DesktopIntegrationTests
     [Fact]
     public async Task Gdi_capture_returns_pixels_of_the_expected_size()
     {
-        var target = WindowEnumerator.List().FirstOrDefault(w => w.Width >= 100 && w.Height >= 100);
-        Assert.NotNull(target);
-
+        using var target = new DesktopLiveInteractionTests.ButtonWindow(topMost: false, showWithoutActivation: true);
         var capture = new GdiScreenCapture();
-        var frame = await capture.CaptureWindowAsync(target!.Handle);
+        var frame = await capture.CaptureWindowAsync(target.Handle);
 
         Assert.True(frame.Ok, frame.Error);
         Assert.True(frame.Width > 0 && frame.Height > 0);

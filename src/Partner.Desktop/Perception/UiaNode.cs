@@ -30,6 +30,8 @@ public sealed record UiNodeInfo(
 {
     public bool HasKeyboardFocus { get; init; }
 
+    public ShortcutHints? Shortcuts { get; init; }
+
     /// <summary>Whether the provider lives in this process. Caching an in-process provider is slower.</summary>
     public bool SameProcess { get; init; }
 }
@@ -82,6 +84,8 @@ internal static class UiaIds
     internal const int ProcessId = 30002;
     internal const int ControlType = 30003;
     internal const int Name = 30005;
+    internal const int AcceleratorKey = 30006;
+    internal const int AccessKey = 30007;
     internal const int HasKeyboardFocus = 30008;
     internal const int IsEnabled = 30010;
     internal const int AutomationId = 30011;
@@ -192,16 +196,19 @@ internal sealed class ComUiNode : IUiNode
     private readonly IUIAutomationCacheRequest? _cache;
     private readonly IUIAutomationElement _element;
     private readonly bool _cached;
+    private readonly bool _includeShortcuts;
 
     internal ComUiNode(
         IUIAutomationTreeWalker walker,
         IUIAutomationCacheRequest? cache,
-        IUIAutomationElement element)
+        IUIAutomationElement element,
+        bool includeShortcuts = false)
     {
         _walker = walker;
         _cache = cache;
         _element = element;
         _cached = cache is not null;
+        _includeShortcuts = includeShortcuts;
         Info = UiaSession.Run(ReadInfo);
     }
 
@@ -213,7 +220,7 @@ internal sealed class ComUiNode : IUiNode
             ? _walker.GetFirstChildElementBuildCache(_element, _cache!)
             : _walker.GetFirstChildElement(_element);
 
-        return child is null ? null : new ComUiNode(_walker, _cache, child);
+        return child is null ? null : new ComUiNode(_walker, _cache, child, _includeShortcuts);
     });
 
     public IUiNode? NextSibling() => UiaSession.Run(() =>
@@ -222,7 +229,7 @@ internal sealed class ComUiNode : IUiNode
             ? _walker.GetNextSiblingElementBuildCache(_element, _cache!)
             : _walker.GetNextSiblingElement(_element);
 
-        return sibling is null ? null : new ComUiNode(_walker, _cache, sibling);
+        return sibling is null ? null : new ComUiNode(_walker, _cache, sibling, _includeShortcuts);
     });
 
     public IUiNode? Parent() => UiaSession.Run(() =>
@@ -231,7 +238,7 @@ internal sealed class ComUiNode : IUiNode
             ? _walker.GetParentElementBuildCache(_element, _cache!)
             : _walker.GetParentElement(_element);
 
-        return parent is null ? null : new ComUiNode(_walker, _cache, parent);
+        return parent is null ? null : new ComUiNode(_walker, _cache, parent, _includeShortcuts);
     });
 
     public bool HasKeyboardFocus() => UiaSession.Run(() =>
@@ -503,6 +510,11 @@ internal sealed class ComUiNode : IUiNode
             TextAvailable: ReadBool(UiaIds.IsTextPatternAvailable))
         {
             HasKeyboardFocus = ReadBool(UiaIds.HasKeyboardFocus),
+            Shortcuts = _includeShortcuts && role is ("MenuItem" or "Button" or "SplitButton")
+                ? ShortcutHints.Create(ReadString(UiaIds.AcceleratorKey)
+                    ?? (role == "MenuItem" && ReadString(UiaIds.Name)?.Split('\t') is [_, var chord] ? chord : null),
+                    ReadString(UiaIds.AccessKey))
+                : null,
             SameProcess = ReadInt(UiaIds.ProcessId) == Environment.ProcessId,
         };
     }

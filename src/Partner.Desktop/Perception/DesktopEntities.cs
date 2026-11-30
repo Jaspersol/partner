@@ -128,6 +128,9 @@ public sealed record DesktopObservation
     /// </summary>
     public IReadOnlySet<string>? WalkedWindows { get; init; }
 
+    // Populated only by a successful DOM read for this observation, including an empty result.
+    internal Dictionary<string, (string Id, bool Complete)> DomDocuments { get; } = new(StringComparer.Ordinal);
+
     /// <summary>An element by the id this observation gave it.</summary>
     public UiElement? FindElement(string elementId) =>
         Elements.FirstOrDefault(element => string.Equals(element.ElementId, elementId, StringComparison.Ordinal));

@@ -53,7 +53,7 @@ public sealed class CdpDomLiveTests
             <!doctype html><meta charset="utf-8"><title>partner cdp live</title>
             <body style="margin:0;font:16px sans-serif">
               <h1 id="title">CDP live</h1>
-              <button id="press" style="margin:40px;padding:12px 24px">提交</button>
+              <button id="press" aria-keyshortcuts="Control+K" style="margin:40px;padding:12px 24px">提交</button>
               <input id="field" style="margin:40px;padding:8px">
               <div id="log">未点击</div>
               <script>
@@ -97,6 +97,8 @@ public sealed class CdpDomLiveTests
 
             // The press reaches the page, not a coordinate near it.
             var button = snapshot.Elements.First(element => element.Name == "提交");
+            var withShortcuts = await source.ReadAsync(port, window.Title, includeShortcuts: true);
+            Assert.Equal("Control+K", withShortcuts!.Elements.Single(element => element.Marker == button.Marker).AriaKeyShortcuts);
             var press = await source.ActAsync(port, button.Marker, window!.Title, CancellationToken.None);
 
             Assert.NotNull(press);
@@ -104,6 +106,17 @@ public sealed class CdpDomLiveTests
             Assert.Equal("cdp.click", press.Method);
 
             await WaitForAsync(async () => (await EvaluateAsync(port, "document.getElementById('log').textContent")) == "已点击");
+
+            await source.EvaluateAsync(port, "(location.reload(), true)", window.Title);
+            CdpDomSource.CdpDomSnapshot? reloaded = null;
+            await WaitForAsync(async () =>
+            {
+                reloaded = await source.ReadAsync(port, window.Title);
+                return reloaded?.Elements.Any(element => element.Name == "提交" && element.Marker != button.Marker) == true;
+            });
+            var stale = await source.ActAsync(port, button.Marker, window.Title);
+            Assert.Equal(DeliveryEvidence.NotDelivered, stale?.Evidence);
+            Assert.Equal("cdp.stale", stale?.Method);
         }
         finally
         {
@@ -130,7 +143,7 @@ public sealed class CdpDomLiveTests
         }
     }
 
-    private static Process Start(string browser, int port, string profile, string page)
+    private static Process Start(string browser, int port, string profile, string page, bool allowAutoplay = false)
     {
         // A dedicated profile: a real one is already in use by whatever the developer has open, and the
         // browser would hand the command line to that process instead of opening a port.
@@ -143,9 +156,162 @@ public sealed class CdpDomLiveTests
         startInfo.ArgumentList.Add($"--user-data-dir={profile}");
         startInfo.ArgumentList.Add("--no-first-run");
         startInfo.ArgumentList.Add("--no-default-browser-check");
+        startInfo.ArgumentList.Add("--disable-sync");
+        if (allowAutoplay)
+        {
+            startInfo.ArgumentList.Add("--autoplay-policy=no-user-gesture-required");
+            startInfo.ArgumentList.Add("--force-renderer-accessibility");
+        }
         startInfo.ArgumentList.Add(page);
 
         return Process.Start(startInfo) ?? throw new InvalidOperationException("the browser did not start");
+    }
+
+    [LiveDesktopFact]
+    public async Task Browser_media_resolves_controls_once_and_checks_page_shortcut_focus()
+    {
+        var browser = BrowserPath() ?? throw new InvalidOperationException("Chromium browser required");
+        var port = CdpRegistry.FreePort();
+        var directory = Directory.CreateTempSubdirectory("partner-cdp-media-");
+        var profile = Path.Combine(directory.FullName, "profile");
+        var page = Path.Combine(directory.FullName, "media.html");
+        // A silent PCM file keeps playback and the timing oracle local.
+        var wave = new byte[44 + 32000 * 3];
+        using (var header = new BinaryWriter(new MemoryStream(wave)))
+        {
+            header.Write("RIFF"u8);
+            header.Write(wave.Length - 8);
+            header.Write("WAVEfmt "u8);
+            header.Write(16);
+            header.Write((short)1);
+            header.Write((short)1);
+            header.Write(16000);
+            header.Write(32000);
+            header.Write((short)2);
+            header.Write((short)16);
+            header.Write("data"u8);
+            header.Write(wave.Length - 44);
+        }
+        await File.WriteAllBytesAsync(Path.Combine(directory.FullName, "media.wav"), wave);
+        await File.WriteAllTextAsync(page, """
+            <!doctype html><title>partner browser media regression</title>
+            <button id="play">Play</button><button>Settings</button><input id="search" aria-label="Search">
+            <audio id="media" muted loop preload="auto" src="media.wav"></audio>
+            <script>
+              const audio = document.querySelector('#media');
+              const play = document.querySelector('#play');
+              window.clicks = window.shortcuts = 0;
+              play.addEventListener('click', () => { window.clicks++; audio.play(); });
+              document.addEventListener('keydown', e => {
+                if (e.key === ' ') { window.shortcuts++; audio.play(); }
+              });
+            </script>
+            """);
+        using var process = Start(browser, port, profile, page, allowAutoplay: true);
+        try
+        {
+            const string title = "partner browser media regression";
+            var source = new CdpDomSource();
+            Assert.NotNull(await WaitForPageAsync(source, port, title));
+            DesktopWindow? window = null;
+            await WaitForAsync(() => Task.FromResult((window = WindowEnumerator.List().FirstOrDefault(candidate =>
+                candidate.ProcessId == process.Id && candidate.Title.Contains(title, StringComparison.Ordinal))) is not null));
+            var id = window!.Handle.ToString("x");
+            var registry = new CdpRegistry();
+            registry.Register(process.Id, port);
+            using var desktop = new DesktopAutomation(cdp: source, cdpPorts: registry,
+                inputMode: () => InputMode.Background, windows: () => [window]);
+            var tool = new Tools.DesktopActTool(desktop, Tools.DesktopToolPolicy.Any, null!, supportsImages: false);
+            var observation = desktop.Observe(elementsFor: id);
+            await desktop.AddDomElementsAsync(id);
+            Assert.Single(observation.Elements, element => element.WindowId == id && element.Name == "Play"
+                && DesktopAutomation.IsDomElementOf(element, id));
+            await WaitForAsync(async () => await source.EvaluateAsync(port, "document.querySelector('audio').readyState >= 2", title) == "true");
+            var request = $$"""{"entityId":"{{id}}","kind":"Media","mediaAction":"Play"}""";
+            var first = await tool.InvokeAsync(request);
+            Assert.True(first.Ok, first.Content);
+            Assert.Contains("通道 dom", first.Content);
+            Assert.Equal("1", await source.EvaluateAsync(port, "window.clicks", title));
+
+            await source.EvaluateAsync(port, "(document.querySelector('audio').pause(), document.querySelector('#play').after(document.querySelector('#play').cloneNode(true)), true)", title);
+            var ambiguous = await tool.InvokeAsync(request);
+            Assert.Contains("AMBIGUOUS_TARGET", ambiguous.Content);
+            Assert.Equal("1", await source.EvaluateAsync(port, "window.clicks", title));
+
+            await source.EvaluateAsync(port, "(document.querySelectorAll('#play')[1].remove(), document.querySelector('#play').setAttribute('aria-keyshortcuts','Space'), document.activeElement.blur(), true)", title);
+            var shortcut = await tool.InvokeAsync(request);
+            Assert.True(shortcut.Ok, shortcut.Content);
+            Assert.Contains("通道 cdp.shortcut", shortcut.Content);
+            Assert.Equal("1", await source.EvaluateAsync(port, "window.shortcuts", title));
+
+            await source.EvaluateAsync(port, "(document.querySelector('audio').pause(), document.querySelector('#search').focus(), true)", title);
+            var fallback = await tool.InvokeAsync(request);
+            Assert.True(fallback.Ok, fallback.Content);
+            Assert.Contains("通道 dom", fallback.Content);
+            Assert.Equal("1", await source.EvaluateAsync(port, "window.shortcuts", title));
+            Assert.Equal("2", await source.EvaluateAsync(port, "window.clicks", title));
+
+            await source.EvaluateAsync(port, """
+                (() => {
+                  document.querySelector('audio').pause();
+                  document.activeElement.blur();
+                  const host = document.body.appendChild(document.createElement('div'));
+                  host.id = 'player';
+                  const root = host.attachShadow({mode: 'open'});
+                  root.append(document.querySelector('#play'));
+                  const search = root.appendChild(document.createElement('input'));
+                  search.id = 'shadow-search';
+                  return true;
+                })()
+                """, title);
+            var shadow = await tool.InvokeAsync(request);
+            Assert.True(shadow.Ok, shadow.Content);
+            Assert.Contains("delivered_verified", shadow.Content);
+            Assert.Equal("2", await source.EvaluateAsync(port, "window.shortcuts", title));
+            Assert.Equal("2", await source.EvaluateAsync(port, "window.clicks", title));
+
+            await source.EvaluateAsync(port, "(document.querySelector('audio').pause(), document.querySelector('#player').shadowRoot.querySelector('#shadow-search').focus(), true)", title);
+            var shadowFallback = await tool.InvokeAsync(request);
+            Assert.True(shadowFallback.Ok, shadowFallback.Content);
+            Assert.Contains("通道 dom", shadowFallback.Content);
+            Assert.Equal("2", await source.EvaluateAsync(port, "window.shortcuts", title));
+            Assert.Equal("3", await source.EvaluateAsync(port, "window.clicks", title));
+
+            var old = Assert.Single(desktop.LastObservation!.Elements, element => DesktopAutomation.IsDomElementOf(element, id) && element.Name == "Play");
+            var oldMarker = old.ElementId.Split("#cdp:", 2)[1];
+            var beforeReplacement = await source.ReadAsync(port, title, includeShortcuts: true);
+            Assert.NotNull(beforeReplacement?.DocumentId);
+            await source.EvaluateAsync(port, """
+                (() => {
+                  document.querySelector('audio').pause();
+                  const button = document.querySelector('#player').shadowRoot.querySelector('#play');
+                  button.replaceWith(button.cloneNode(true));
+                  return true;
+                })()
+                """, title);
+            var oldShortcut = await source.PressMediaShortcutAsync(port, title, beforeReplacement.DocumentId, oldMarker,
+                "Play", "Space", MediaShortcut.ParseAria("Space")!, CancellationToken.None);
+            Assert.Equal("cdp.stale", oldShortcut?.Method);
+            Assert.Equal(DeliveryEvidence.NotDelivered, oldShortcut?.Evidence);
+            var oldClick = await source.ActAsync(port, oldMarker, title);
+            Assert.Equal("cdp.stale", oldClick?.Method);
+            Assert.Equal(DeliveryEvidence.NotDelivered, oldClick?.Evidence);
+            var stale = await tool.InvokeAsync($$"""{"entityId":"{{id}}","elementId":"{{old.ElementId}}","kind":"Media","mediaAction":"Play"}""");
+            Assert.False(stale.Ok);
+            Assert.Contains("STALE_REF", stale.Content);
+            Assert.Equal("2", await source.EvaluateAsync(port, "window.shortcuts", title));
+            Assert.Equal("3", await source.EvaluateAsync(port, "window.clicks", title));
+        }
+        finally
+        {
+            if (!process.HasExited)
+            {
+                process.Kill(entireProcessTree: true);
+                await process.WaitForExitAsync();
+            }
+            try { directory.Delete(recursive: true); }
+            catch (IOException) { }
+        }
     }
 
     private static async Task<DesktopWindow?> WaitForWindowAsync(string processName)

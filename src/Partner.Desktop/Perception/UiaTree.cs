@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Interop.UIAutomationClient;
 using Partner.Desktop.Input;
+using Partner.Desktop.Tools;
 using Partner.Desktop.Windows;
 
 namespace Partner.Desktop.Perception;
@@ -40,6 +41,8 @@ public sealed record UiElement(
     bool Secret = false,
     bool Ambiguous = false)
 {
+    public ShortcutHints? Shortcuts { get; init; }
+
     /// <summary>Where a click on this element should land.</summary>
     public (int X, int Y) Centre => (Rect.X + Rect.Width / 2, Rect.Y + Rect.Height / 2);
 }
@@ -53,7 +56,10 @@ public sealed record UiElement(
 /// <param name="Method">The pattern used, e.g. <c>uia.invoke</c> — carried into the result so the model can
 /// tell a pattern call from a coordinate click.</param>
 /// <param name="Detail">Human-readable outcome, including the failure kind.</param>
-public sealed record UiaInvocation(bool Ok, string Method, string Detail);
+public sealed record UiaInvocation(bool Ok, string Method, string Detail)
+{
+    public DeliveryEvidence Evidence { get; init; } = Ok ? DeliveryEvidence.Posted : DeliveryEvidence.Unknown;
+}
 
 /// <summary>
 /// Reads the UI Automation tree through the COM client, which is what makes "click the play button" possible:
@@ -151,9 +157,9 @@ public static class UiaTree
     /// on. Returning them together avoids a second walk.
     /// </summary>
     internal static (IReadOnlyList<UiElement> Elements, IReadOnlyList<IUiNode> Nodes, WalkStopReason Stopped)
-        ReadNumberedWithNodes(nint handle, string windowId)
+        ReadNumberedWithNodes(nint handle, string windowId, bool includeShortcuts = false)
     {
-        var (elements, nodes, stopped) = WalkWindow(handle, windowId, WalkBudget.Default);
+        var (elements, nodes, stopped) = WalkWindow(handle, windowId, WalkBudget.Default, includeShortcuts: includeShortcuts);
         return (Number(elements, windowId), nodes, stopped);
     }
 
@@ -175,7 +181,7 @@ public static class UiaTree
     /// pointed at, with no name search that could match another element.
     /// </summary>
     private static (IReadOnlyList<UiElement> Elements, IReadOnlyList<IUiNode> Nodes, WalkStopReason Stopped)
-        WalkWindow(nint handle, string windowId, WalkBudget? budget = null, CancellationToken ct = default)
+        WalkWindow(nint handle, string windowId, WalkBudget? budget = null, CancellationToken ct = default, bool includeShortcuts = false)
     {
         var probe = WindowProbe.Check(handle);
         if (!probe.Ok)
@@ -186,7 +192,7 @@ public static class UiaTree
 
         try
         {
-            return WalkWithSettling(handle, windowId, budget ?? WalkBudget.Default, ct);
+            return WalkWithSettling(handle, windowId, budget ?? WalkBudget.Default, ct, includeShortcuts);
         }
         catch (OperationCanceledException)
         {
@@ -199,7 +205,7 @@ public static class UiaTree
     }
 
     private static (IReadOnlyList<UiElement> Elements, IReadOnlyList<IUiNode> Nodes, WalkStopReason Stopped)
-        WalkWithSettling(nint handle, string windowId, WalkBudget budget, CancellationToken ct)
+        WalkWithSettling(nint handle, string windowId, WalkBudget budget, CancellationToken ct, bool includeShortcuts)
     {
         var deadline = Stopwatch.StartNew();
         IReadOnlyList<UiElement>? previousElements = null;
@@ -208,7 +214,7 @@ public static class UiaTree
         {
             // Each read is one queued UIA transaction; the wait between reads is on this thread, so the
             // single MTA thread is not sleeping through another window's observation.
-            var attempt = UiaSession.Run(uia => WalkOnce(uia, handle, windowId, budget), ct);
+            var attempt = UiaSession.Run(uia => WalkOnce(uia, handle, windowId, budget, includeShortcuts), ct);
 
             if (!attempt.Chromium
                 || attempt.Stopped is WalkStopReason.Fault or WalkStopReason.Refused
@@ -246,7 +252,7 @@ public static class UiaTree
         WalkStopReason Stopped,
         bool Chromium);
 
-    private static WalkAttempt WalkOnce(IUIAutomation uia, nint handle, string windowId, WalkBudget budget)
+    private static WalkAttempt WalkOnce(IUIAutomation uia, nint handle, string windowId, WalkBudget budget, bool includeShortcuts)
     {
         var elements = new List<UiElement>();
         var nodes = new List<IUiNode>();
@@ -255,7 +261,7 @@ public static class UiaTree
         IUiNode? root;
         try
         {
-            root = UiaClient.Root(uia, handle);
+            root = UiaClient.Root(uia, handle, includeShortcuts);
         }
         catch (Exception error)
         {
@@ -408,7 +414,7 @@ public static class UiaTree
             IdentityDigest: DesktopObservation.ElementIdentity(windowId, name, role, info.StableKey),
             Value: value,
             IsOffscreen: info.IsOffscreen,
-            Secret: info.IsPassword);
+            Secret: info.IsPassword) { Shortcuts = info.Shortcuts };
     }
 
     /// <summary>The live control behind an element id, when the walk that numbered it is still the one in hand.</summary>
@@ -482,6 +488,7 @@ public static class UiaTree
         }
 
         var node = nodes[index];
+        DesktopMutationLock.ThrowIfCancelledOrUnauthorized(ct);
         var focused = node.SetFocus();
         if (focused is null)
         {
@@ -577,6 +584,7 @@ public static class UiaTree
 
         var node = nodes[index];
 
+        DesktopMutationLock.ThrowIfCancelledOrUnauthorized(ct);
         return kind switch
         {
             ActionKind.Focus => node.SetFocus(),
@@ -602,7 +610,7 @@ public static class UiaTree
 /// <summary>Creates the root node and decides whether this provider is worth caching.</summary>
 internal static class UiaClient
 {
-    internal static IUiNode? Root(IUIAutomation automation, nint handle)
+    internal static IUiNode? Root(IUIAutomation automation, nint handle, bool includeShortcuts = false)
     {
         var current = automation.ElementFromHandle(handle);
         if (current is null)
@@ -613,15 +621,15 @@ internal static class UiaClient
         // A provider in this process answers without a cross-process round trip, so a cache request only adds
         // memory traffic. A provider in another process is exactly the case caching is for.
         var sameProcess = current.CurrentProcessId == Environment.ProcessId;
-        var cache = sameProcess ? null : BuildCacheRequest(automation);
+        var cache = sameProcess ? null : BuildCacheRequest(automation, includeShortcuts);
         var element = cache is null
             ? current
             : automation.ElementFromHandleBuildCache(handle, cache) ?? current;
 
-        return new ComUiNode(automation.ControlViewWalker, cache, element);
+        return new ComUiNode(automation.ControlViewWalker, cache, element, includeShortcuts);
     }
 
-    private static IUIAutomationCacheRequest BuildCacheRequest(IUIAutomation automation)
+    private static IUIAutomationCacheRequest BuildCacheRequest(IUIAutomation automation, bool includeShortcuts)
     {
         var cache = automation.CreateCacheRequest();
         cache.TreeScope = TreeScope.TreeScope_Element;
@@ -631,7 +639,7 @@ internal static class UiaClient
         // controls on an Edge page (63 vs 129).
         cache.AutomationElementMode = AutomationElementMode.AutomationElementMode_Full;
 
-        foreach (var property in new[]
+        int[] properties =
                  {
                      UiaIds.RuntimeId, UiaIds.BoundingRectangle, UiaIds.ProcessId, UiaIds.ControlType,
                      UiaIds.Name, UiaIds.HasKeyboardFocus, UiaIds.IsEnabled, UiaIds.AutomationId,
@@ -641,7 +649,8 @@ internal static class UiaClient
                      UiaIds.IsExpandCollapsePatternAvailable, UiaIds.IsScrollPatternAvailable,
                      UiaIds.IsScrollItemPatternAvailable, UiaIds.IsTextPatternAvailable,
                      UiaIds.ProviderDescription,
-                 })
+                 };
+        foreach (var property in includeShortcuts ? properties.Concat([UiaIds.AcceleratorKey, UiaIds.AccessKey]) : properties)
         {
             try
             {

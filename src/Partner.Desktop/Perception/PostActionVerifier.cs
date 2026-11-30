@@ -82,8 +82,9 @@ public sealed class PostActionVerifier
         nint handle,
         PixelRect target,
         CaptureResult? before,
-        CancellationToken ct = default) =>
-        VerifyCoreAsync(handle, target, screenRegion: null, before, ct);
+        CancellationToken ct = default,
+        WindowCaptureOptions windowCapture = default) =>
+        VerifyCoreAsync(handle, target, screenRegion: null, before, ct, windowCapture: windowCapture);
 
     /// <summary>
     /// Judges one region of the window, named in <b>screen</b> coordinates. This is the honest form for a region
@@ -99,8 +100,9 @@ public sealed class PostActionVerifier
         PixelRect screenRegion,
         CaptureResult? before,
         CancellationToken ct = default,
-        bool screenCaptureOk = false) =>
-        VerifyCoreAsync(handle, target: null, screenRegion, before, ct, screenCaptureOk);
+        bool screenCaptureOk = false,
+        WindowCaptureOptions windowCapture = default) =>
+        VerifyCoreAsync(handle, target: null, screenRegion, before, ct, screenCaptureOk, windowCapture);
 
     private async Task<VerifyResult> VerifyCoreAsync(
         nint handle,
@@ -108,7 +110,8 @@ public sealed class PostActionVerifier
         PixelRect? screenRegion,
         CaptureResult? before,
         CancellationToken ct,
-        bool screenCaptureOk = false)
+        bool screenCaptureOk = false,
+        WindowCaptureOptions windowCapture = default)
     {
         var watch = Stopwatch.StartNew();
 
@@ -143,36 +146,35 @@ public sealed class PostActionVerifier
         // the region-before-frame is cropped once and every round runs in the same mode.
         var regionMode = screenCaptureOk && screenRegion is { } region && before.ScreenRect is { } origin
             && Crop(before, region.X - origin.X, region.Y - origin.Y, region.Width, region.Height) is { } frame
-            ? (Before: (CaptureResult?)frame, Screen: (PixelRect?)region)
+            ? (Before: (CaptureResult?)(frame with { ScreenRect = region }), Screen: (PixelRect?)region)
             : (Before: (CaptureResult?)null, Screen: (PixelRect?)null);
-
-        CaptureResult RoundBefore() => regionMode.Before ?? before;
 
         CaptureResult? captureFailure = null;
 
-        async Task<(CaptureResult Frame, PixelRect? Judged)?> RoundAfterAsync()
+        async Task<(CaptureResult Before, CaptureResult Frame, PixelRect? Judged)?> RoundAfterAsync()
         {
-            if (regionMode.Before is not null && regionMode.Screen is { } region)
+            if (regionMode.Before is not null && regionMode.Screen is { } region
+                && (identity is null || windowCapture.CanReadVisibleScreen && GdiScreenCapture.IsVisible(handle, region)))
             {
                 var patch = await _capture
                     .CaptureScreenRegionAsync(region.X, region.Y, region.Width, region.Height, ct)
                     .ConfigureAwait(false);
 
-                if (patch.Ok)
+                if (patch.Ok && (identity is null || windowCapture.CanReadVisibleScreen && GdiScreenCapture.IsVisible(handle, region)))
                 {
                     // Both frames are now the region itself, so the judged area is all of it.
-                    return (patch with { ScreenRect = region }, null);
+                    return (regionMode.Before, patch with { ScreenRect = region, Scope = before.Scope }, null);
                 }
             }
 
-            var after = await _capture.CaptureWindowAsync(handle, ct).ConfigureAwait(false);
+            var after = await _capture.CaptureWindowAsync(handle, windowCapture, ct).ConfigureAwait(false);
             if (!after.Ok)
             {
                 captureFailure ??= after;
                 return null;
             }
 
-            return (after, Region(target, screenRegion, before.ScreenRect));
+            return (before, after, Region(target, screenRegion, before.ScreenRect));
         }
 
         var round = await RoundAfterAsync().ConfigureAwait(false);
@@ -190,7 +192,7 @@ public sealed class PostActionVerifier
         }
 
         var elapsedMs = () => watch.Elapsed.TotalMilliseconds;
-        var result = Compare(RoundBefore(), round.Value.Frame, round.Value.Judged, new Stopwatch(), elapsedMs);
+        var result = Compare(round.Value.Before, round.Value.Frame, round.Value.Judged, new Stopwatch(), elapsedMs);
 
         // Repaints are asynchronous. A NoChange measured within a few milliseconds of the release can be a frame
         // the application has not drawn yet, and reporting it as "nothing changed" invites a retry, which is how
@@ -212,7 +214,7 @@ public sealed class PostActionVerifier
 
             // One diff budget per round, not per verification: the budget bounds one scan from capture to
             // decision, and a scan sharing its clock with earlier rounds would answer Indeterminate immediately.
-            result = Compare(RoundBefore(), next.Value.Frame, next.Value.Judged, new Stopwatch(), elapsedMs);
+            result = Compare(next.Value.Before, next.Value.Frame, next.Value.Judged, new Stopwatch(), elapsedMs);
         }
 
         return result;
@@ -245,6 +247,13 @@ public sealed class PostActionVerifier
     {
         ArgumentNullException.ThrowIfNull(before);
         ArgumentNullException.ThrowIfNull(after);
+
+        if (before.Scope != after.Scope || (before.ScreenRect is { } first && after.ScreenRect is { } second
+            && (first != second || before.Width != after.Width || before.Height != after.Height)))
+        {
+            return VerifyResult.Indeterminate("capture scopes or screen rectangles do not align",
+                elapsedMs?.Invoke() ?? watch.Elapsed.TotalMilliseconds, after.Method);
+        }
 
         // A window that was restored, moved or resized changes the frame between the two captures, and for a
         // focus that restored it, that change is the outcome being asked about. The overlap is a real

@@ -105,7 +105,7 @@ public sealed class DesktopScreenshotTool(DesktopAutomation automation, IMediaSt
                 + "先 desktop_act focus 把它还原，再截图");
         }
 
-        var frame = await automation.Capture.CaptureWindowAsync(handle, ct).ConfigureAwait(false);
+        var frame = await automation.CaptureWindowAsync(handle, ct).ConfigureAwait(false);
 
         if (!frame.Ok)
         {
@@ -216,9 +216,9 @@ public sealed class DesktopScreenshotTool(DesktopAutomation automation, IMediaSt
 
         automation.RecordToolPicture("desktop_screenshot", entity.Label, width, height, zoom is not null);
 
-        return new ToolResult(true, zoom is { } done
+        return new ToolResult(true, (zoom is { } done
             ? DescribeZoom(entity, done.CropScreen, mediaId, marks)
-            : Describe(entity, captured, width, height, mediaId, marks, moved), new[] { dataUri });
+            : Describe(entity, captured, width, height, mediaId, marks, moved)) + Source(frame), new[] { dataUri });
     }
 
     /// <summary>
@@ -261,7 +261,7 @@ public sealed class DesktopScreenshotTool(DesktopAutomation automation, IMediaSt
         CaptureResult frame;
         try
         {
-            frame = await automation.Capture.CaptureWindowAsync(handle, ct).ConfigureAwait(false);
+            frame = await automation.CaptureWindowAsync(handle, ct).ConfigureAwait(false);
         }
         catch (Exception)
         {
@@ -313,7 +313,7 @@ public sealed class DesktopScreenshotTool(DesktopAutomation automation, IMediaSt
         automation.MarkShown(target.EntityId);
         automation.RecordPicture(mediaId, new ShownPicture(target.EntityId, captured, width, height, obsId));
 
-        return new PostActionPicture(mediaId, dataUri, width, height, captured, marks);
+        return new PostActionPicture(mediaId, dataUri, width, height, captured, marks, Source(frame));
     }
 
     /// <summary>What the post-action picture carries onto the wire, at one glance per field.</summary>
@@ -323,7 +323,11 @@ public sealed class DesktopScreenshotTool(DesktopAutomation automation, IMediaSt
         int Width,
         int Height,
         PixelRect ScreenRect,
-        IReadOnlyList<ScreenshotMark> Marks);
+        IReadOnlyList<ScreenshotMark> Marks,
+        string Source);
+
+    private static string Source(CaptureResult frame) =>
+        $"\n采集来源 {frame.Method} · 范围 {frame.Scope.ToString().ToLowerInvariant()} · 原始像素 {frame.Width}×{frame.Height}";
 
     /// <summary>
     /// The desktop, not a window: one frame of the whole virtual desktop with a grid whose labels are
@@ -409,7 +413,7 @@ public sealed class DesktopScreenshotTool(DesktopAutomation automation, IMediaSt
 
         automation.RecordToolPicture("desktop_screenshot", "desktop", width, height, zoom: false);
 
-        return new ToolResult(true, DescribeDesktop(desktop, width, height, mediaId, marks, windows), new[] { dataUri });
+        return new ToolResult(true, DescribeDesktop(desktop, width, height, mediaId, marks, windows) + Source(frame), new[] { dataUri });
     }
 
     private static string DescribeDesktop(

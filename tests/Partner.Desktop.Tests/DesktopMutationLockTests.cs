@@ -7,6 +7,25 @@ namespace Partner.Desktop.Tests;
 public sealed class DesktopMutationLockTests
 {
     [Fact]
+    public async Task Resolved_approval_releases_the_mutation_lock_and_checks_settings_when_reacquired()
+    {
+        var pending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var answer = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var revision = 1;
+        using var authorization = Partner.Core.Agent.Tools.ToolExecutionAuthorization.Enter(() => revision == 1,
+            (_, _) => { pending.SetResult(); return answer.Task; });
+        using var mutation = new DesktopActTool.ReleasableMutation(await DesktopMutationLock.AcquireAsync());
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+
+        var approval = mutation.ApproveAsync("{}", timeout.Token);
+        await pending.Task.WaitAsync(timeout.Token);
+        using (await DesktopMutationLock.AcquireAsync(timeout.Token)) { revision++; }
+        answer.SetResult(true);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => approval);
+    }
+
+    [Fact]
     public async Task Mutating_tools_from_independent_instances_share_the_gate_but_reads_do_not()
     {
         using var firstAutomation = new DesktopAutomation();

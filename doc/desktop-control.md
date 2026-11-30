@@ -24,7 +24,7 @@ GUI 应用、命令以及 MCP 外部进程按照系统权限访问文件，不�
 |---|---|---|
 | `desktop_observe` | 列出窗口及窗口内的可交互控件 | 不需要 |
 | `desktop_screenshot` | 截取窗口或整个桌面，并叠加坐标网格和控件编号 | 不需要 |
-| `desktop_act` | 聚焦、点击、双击、右键、按键（含组合键）、打字、滚动和拖拽 | 按档位决定 |
+| `desktop_act` | 聚焦、点击、双击、右键、按键、打字、滚动、拖拽和媒体控制 | 按档位决定 |
 | `desktop_wait` | 等待控件出现、窗口出现或画面稳定，最多 5 秒 | 不需要 |
 | `desktop_clipboard_get` / `_set` | 读取或写入剪贴板 | 写入需要 |
 | `desktop_launch` | 启动程序或打开 URI；裸名称会先查开始菜单 | 需要 |
@@ -34,7 +34,13 @@ GUI 应用、命令以及 MCP 外部进程按照系统权限访问文件，不�
 
 - 观察结果会返回控件及其点击点；执行动作时用 `elementId` 指定目标，不让模型猜坐标。
 - 控件支持 UI Automation pattern 时直接调用，例如按钮、列表项和复选框，不要求窗口位于前台。
-- 动作完成后默认附带该窗口的新截图（`feedback=auto`）；也可以选择 `on-failure` 或 `off`。
+- `feedback` 默认是 `on-failure`，仅在动作效果未确认时附图。`auto` 会为可验证的动作附图，`off` 关闭附图。
+- `desktop_observe` 指定 `entityId` 或 `titleContains` 并传 `includeShortcuts=true`，可读取控件公开的应用快捷键、菜单访问键和 `aria-keyshortcuts`。
+- 对指定播放器调用 `desktop_act`，传入 `kind=Media`、`entityId` 和 `mediaAction=Play`、`Pause` 或 `NextTrack`。重复暂停已暂停的会话会返回 `ALREADY_SATISFIED`。投递后仅复查目标播放状态，结果不确定时停止执行。
+- `foreground` 可使用确认绑定和焦点的应用快捷键。`auto` 优先尝试 SMTC、UI Automation、DOM 和受支持的 Win32 按钮。`background` 跳过需要前台键盘的候选。已确认有效的方法只在当前进程内复用。
+- Chromium 媒体页可用公开的单个 `aria-keyshortcuts` 绑定，支持主文档及其开放 Shadow DOM。焦点须在页面根部或目标控件。搜索框等输入控件有焦点时会跳过快捷键。只接受可信键盘事件的页面可能无法确认这类快捷键的效果。显式指定浏览器 UIA 控件时，使用原控件执行，以同一页面的播放状态验证。
+- 嵌入 `DesktopAutomation` 的宿主可以通过 `IMediaKeyboardDevice` 提供有文档支持的虚拟 HID 或外部键盘适配器。两类设备都要求目标窗口已在前台，并沿用实际组合键审批与状态复查。
+- 窗口截图会报告采集来源、范围、像素尺寸和屏幕位置。后台使用窗口绘制、WGC 或有可用连接的 CDP 页面补全。模式允许时，还可尝试窗口 DC，并在确认目标区域可见后以屏幕 DC 兜底。
 - Chromium / Electron 应用的页面控件通常可以通过 UI Automation 直接发现，无需调试端口；使用 `desktop_launch` 启动时还会额外打开调试端口，使后台输入和页面节点信息更完整。
 
 ## 审批档位

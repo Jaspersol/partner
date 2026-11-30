@@ -24,7 +24,7 @@ GUI applications, commands and external MCP processes access files using system 
 |---|---|---|
 | `desktop_observe` | Lists windows and interactive controls inside them | None |
 | `desktop_screenshot` | Captures a window or the whole desktop with a coordinate grid and control numbers | None |
-| `desktop_act` | Focuses, clicks, double-clicks, right-clicks, presses keys, types, scrolls and drags | By level |
+| `desktop_act` | Focuses, clicks, presses keys, types, scrolls, drags, and controls media playback | By level |
 | `desktop_wait` | Waits for a control, window or still frame, for up to 5 seconds | None |
 | `desktop_clipboard_get` / `_set` | Reads or writes the clipboard | Writing requires approval |
 | `desktop_launch` | Launches a program or opens a URI; bare names are resolved through the Start menu first | Yes |
@@ -34,7 +34,13 @@ GUI applications, commands and external MCP processes access files using system 
 
 - Observation returns controls and their click points. Actions should identify the target with `elementId`, rather than relying on guessed coordinates.
 - If a control supports a UI Automation pattern, invoke it directly. Buttons, list items and checkboxes do not need the window in the foreground.
-- A fresh screenshot of the window is attached after an action by default (`feedback=auto`); `on-failure` and `off` are also available.
+- `feedback` defaults to `on-failure`, which attaches a screenshot when verification cannot confirm the effect. `auto` attaches a screenshot after verifiable actions, and `off` disables attachments.
+- Set `includeShortcuts=true` with `entityId` or `titleContains` in `desktop_observe` to see the application accelerators, menu access keys, and `aria-keyshortcuts` exposed by the controls.
+- To control a player, call `desktop_act` with `kind=Media`, its `entityId`, and `mediaAction=Play`, `Pause`, or `NextTrack`. Pausing an already paused session returns `ALREADY_SATISFIED`. After delivery, Partner checks the target playback state and stops if it cannot confirm the outcome.
+- `foreground` can use application shortcuts after checking the binding and focus. `auto` prefers SMTC, UI Automation, DOM, and supported Win32 buttons. `background` skips candidates that need the foreground keyboard. Verified methods are reused within the current process.
+- A Chromium media page can use a single advertised `aria-keyshortcuts` binding in the main document or its open Shadow DOM. Focus must be on the page root or the target control. Partner skips the shortcut when a search field or another input has focus. Pages that require trusted keyboard events may leave the result unconfirmed. An explicitly selected browser UIA control is invoked directly, with playback verified on the same page.
+- Hosts embedding `DesktopAutomation` can supply a documented virtual HID or external keyboard adapter through `IMediaKeyboardDevice`. Both require the target window to be in the foreground and use the same approval and state verification as other application shortcuts.
+- Window screenshots report their source, scope, pixel dimensions, and screen position. Background capture can use window rendering, WGC, or CDP to fill a blank page area. Modes that permit visible screen capture can also use a window DC or fall back to a screen DC after checking that the target area is visible.
 - Chromium and Electron page controls are usually visible through UI Automation without a debugging port. Starting an app with `desktop_launch` additionally opens a debugging port, which provides more complete background input and page-node information.
 
 ## Approval levels

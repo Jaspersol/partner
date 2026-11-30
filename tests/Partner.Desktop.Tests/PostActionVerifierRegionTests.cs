@@ -14,6 +14,17 @@ namespace Partner.Desktop.Tests;
 /// </summary>
 public sealed class PostActionVerifierRegionTests
 {
+    [Fact]
+    public async Task Window_and_page_frames_cannot_verify_one_another()
+    {
+        var before = Before();
+        var page = new FixedCapture(before.Bgra, before.Width, before.Height, before.ScreenRect, CaptureScope.Page);
+        var result = await new PostActionVerifier(page).VerifyAsync(1, new PixelRect(0, 0, 5, 5), before);
+
+        Assert.Equal(VerifyDecision.Indeterminate, result.Decision);
+        Assert.Contains("scopes", result.Reason);
+    }
+
     /// <summary>
     /// A window big enough for the arithmetic to bite: 0.5% of 800×600 is 2400 pixels, and a 50×30 button
     /// changing is 1500.
@@ -316,7 +327,8 @@ public sealed class PostActionVerifierRegionTests
         return buffer;
     }
 
-    private sealed class FixedCapture(byte[] frame, int width, int height, PixelRect? screenRect = null) : IScreenCapture
+    private sealed class FixedCapture(byte[] frame, int width, int height, PixelRect? screenRect = null,
+        CaptureScope scope = CaptureScope.Window) : IScreenCapture
     {
         public int RegionCaptures { get; private set; }
 
@@ -332,6 +344,7 @@ public sealed class PostActionVerifierRegionTests
                 Height = height,
                 Bgra = frame,
                 Method = "test",
+                Scope = scope,
                 ScreenRect = screenRect,
             });
         }

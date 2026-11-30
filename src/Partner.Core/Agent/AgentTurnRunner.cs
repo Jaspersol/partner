@@ -862,7 +862,7 @@ public sealed class AgentTurnRunner
 
         try
         {
-            using var authorization = ToolExecutionAuthorization.Enter(decision.IsStillAuthorized);
+            using var authorization = ToolExecutionAuthorization.Enter(decision.IsStillAuthorized, ApproveResolvedAsync);
             return tool is IResultBudgetTool budgeted
                 ? await budgeted.InvokeAsync(call.ArgumentsJson, resultCap, _tokens, timeout.Token).ConfigureAwait(false)
                 : await tool.InvokeAsync(call.ArgumentsJson, timeout.Token).ConfigureAwait(false);
@@ -883,6 +883,38 @@ public sealed class AgentTurnRunner
         catch (Exception ex)
         {
             return new ToolResult(false, $"error: {ex.Message}");
+        }
+
+        async Task<bool> ApproveResolvedAsync(string arguments, CancellationToken token)
+        {
+            ToolExecutionAuthorization.ThrowIfChanged();
+            var resolved = _governance.DecideResolved(call.Name, arguments);
+            if (resolved.Decision == ToolDecision.Deny) return false;
+            if (resolved.Decision == ToolDecision.Ask)
+            {
+                // Waiting for the person does not use the execution budget. Rearm it before the tool can mutate.
+                timeout.CancelAfter(System.Threading.Timeout.InfiniteTimeSpan);
+                try
+                {
+                    using var question = CancellationTokenSource.CreateLinkedTokenSource(token, ct);
+                    question.CancelAfter(_options.ApprovalTimeout);
+                    var request = _approval.RequestAsync(call.Name, arguments, question.Token);
+                    try
+                    {
+                        if (!await request.WaitAsync(question.Token).ConfigureAwait(false)) return false;
+                    }
+                    catch (OperationCanceledException) when (question.IsCancellationRequested)
+                    {
+                        Forget(request);
+                        return false;
+                    }
+                }
+                finally
+                {
+                    timeout.CancelAfter(limit);
+                }
+            }
+            return resolved.IsStillAuthorized?.Invoke() != false;
         }
     }
 

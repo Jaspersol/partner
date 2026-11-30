@@ -3,6 +3,7 @@ using Partner.Api.Settings;
 using Partner.Desktop;
 using Partner.Desktop.Input;
 using Partner.Desktop.Telemetry;
+using Partner.Desktop.Tools;
 
 namespace Partner.Api.Endpoints;
 
@@ -134,7 +135,7 @@ public static class DesktopEndpoints
             return Results.Ok(new { approval = stored.Desktop.Approval, changed });
         });
 
-        app.MapPost("/api/desktop/observe", (ApiContext ctx) =>
+        app.MapPost("/api/desktop/observe", async (ApiContext ctx, string? entityId, bool? includeShortcuts, CancellationToken ct) =>
         {
             var disabled = DisabledReason(ctx);
             if (disabled is not null)
@@ -143,11 +144,15 @@ public static class DesktopEndpoints
             }
 
             // Observing is what issues the leases an action must carry, so this is the only way in.
-            var observation = ctx.Desktop.Observe();
             var policy = new Partner.Desktop.Tools.DesktopToolPolicy(ctx.Settings.Load().Desktop.AllowedWindowTitles);
+            var shortcuts = includeShortcuts == true && !string.IsNullOrWhiteSpace(entityId);
+            var observation = ctx.Desktop.Observe(walkWindow: window => policy.Allows(window.Title)
+                && (entityId is null || window.Handle.ToString("x") == entityId), includeShortcuts: shortcuts);
+            await ctx.Desktop.AddDomElementsAsync(entityId, ct, observation.WalkedWindows, shortcuts).ConfigureAwait(false);
 
             var entities = observation.Entities
                 .Where(entity => policy.Allows(entity.Label))
+                .Where(entity => entityId is null || entity.EntityId == entityId)
                 .Select(entity => new
                 {
                     entityId = entity.EntityId,
@@ -164,6 +169,7 @@ public static class DesktopEndpoints
                             elementId = element.ElementId,
                             name = element.Name,
                             role = element.Role,
+                            shortcuts = shortcuts ? element.Shortcuts : null,
                             value = element.Value,
                             clickAt = new { x = element.Centre.X, y = element.Centre.Y },
                         }),
@@ -173,65 +179,32 @@ public static class DesktopEndpoints
             return Results.Ok(new { obsId = observation.ObsId, count = entities.Count, entities });
         });
 
-        app.MapPost("/api/desktop/act", async (DesktopActRequest request, ApiContext ctx, CancellationToken ct) =>
+        app.MapPost("/api/desktop/act", async (DesktopActTool.DesktopActArguments request, ApiContext ctx, CancellationToken ct) =>
         {
-            var disabled = DisabledReason(ctx);
-            if (disabled is not null)
+            var (settings, revision) = ctx.Settings.Snapshot();
+            if (!settings.Desktop.Enabled)
             {
-                return Results.BadRequest(new { error = disabled });
+                return Results.BadRequest(new { error = "桌面能力未启用" });
             }
 
-            if (!Enum.TryParse<ActionKind>(request.Kind, ignoreCase: true, out var kind))
+            var policy = new Partner.Desktop.Tools.DesktopToolPolicy(settings.Desktop.AllowedWindowTitles);
+            var tool = new Partner.Desktop.Tools.DesktopActTool(ctx.Desktop, policy, ctx.Media, supportsImages: false);
+            using var authorization = Partner.Core.Agent.Tools.ToolExecutionAuthorization.Enter(
+                () => ctx.Settings.Snapshot().Revision == revision);
+            DesktopAction? action;
+            try
             {
-                return Results.BadRequest(new
+                var result = await tool.InvokeLocalAsync(request, ct).ConfigureAwait(false);
+                action = result.Action;
+                if (action is null)
                 {
-                    error = $"kind 必须是 {string.Join(" / ", Enum.GetNames<ActionKind>())}",
-                });
+                    return Results.BadRequest(new { error = result.Result.Content });
+                }
             }
-            using var mutation = await Partner.Desktop.Tools.DesktopMutationLock.AcquireAsync(ct).ConfigureAwait(false);
-            disabled = DisabledReason(ctx);
-            if (disabled is not null)
+            catch (InvalidOperationException error) when (ctx.Settings.Snapshot().Revision != revision)
             {
-                return Results.BadRequest(new { error = disabled });
+                return Results.Conflict(new { error = error.Message });
             }
-
-            var seenElement = request.ElementId is { Length: > 0 } elementId
-                ? ctx.Desktop.LastObservation?.FindElement(elementId)
-                : null;
-
-            if (request.ElementId is { Length: > 0 } && seenElement is null)
-            {
-                return Results.BadRequest(new { error = $"未知控件 '{request.ElementId}'：先 POST /api/desktop/observe" });
-            }
-
-            var entity = ctx.Desktop.LastObservation?.Find(seenElement?.WindowId ?? request.EntityId ?? string.Empty);
-            if (entity is null)
-            {
-                return Results.BadRequest(new { error = $"未知实体 '{request.EntityId}'：先 POST /api/desktop/observe" });
-            }
-
-            var policy = new Partner.Desktop.Tools.DesktopToolPolicy(ctx.Settings.Load().Desktop.AllowedWindowTitles);
-            if (!policy.Allows(entity.Label))
-            {
-                return Results.BadRequest(new { error = $"窗口 '{entity.Label}' 不在允许列表内" });
-            }
-
-            var action = await ctx.Desktop
-                .ActAsync(
-                    entity.EntityId,
-                    kind,
-                    new ActionParams
-                    {
-                        X = request.X,
-                        Y = request.Y,
-                        VirtualKey = request.VirtualKey,
-                        Text = request.Text,
-                        ScrollDelta = request.ScrollDelta,
-                        ToX = request.ToX,
-                        ToY = request.ToY,
-                    },
-                    ct)
-                .ConfigureAwait(false);
 
             var contract = Partner.Desktop.Tools.DesktopResultContract.Classify(action);
             return Results.Ok(new
@@ -243,8 +216,11 @@ public static class DesktopEndpoints
                 guardPassed = action.GuardPassed,
                 guardReason = action.GuardReason,
                 injected = action.Injection?.Posted,
+                method = action.Method,
+                alreadySatisfied = action.AlreadySatisfied,
                 injectionDetail = action.Injection?.Detail,
                 verified = action.PostVerify?.Decision.ToString(),
+                verificationSource = action.PostVerify?.Source,
             });
         });
 
@@ -304,18 +280,6 @@ public static class DesktopEndpoints
             sorted.Count - 1);
         return Math.Round(sorted[index], 1);
     }
-
-    public sealed record DesktopActRequest(
-        string? EntityId,
-        string? ElementId,
-        string? Kind,
-        int X,
-        int Y,
-        int ToX,
-        int ToY,
-        ushort VirtualKey,
-        string? Text,
-        int ScrollDelta);
 
     public sealed record ApprovalRequest(string? Approval);
 

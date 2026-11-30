@@ -80,6 +80,22 @@ public static class WindowEnumerator
             bounds.Width,
             bounds.Height);
     }
+
+    internal static uint ApplicationProcessId(nint handle)
+    {
+        NativeMethods.GetWindowThreadProcessId(handle, out var processId);
+        if (GetClass(handle) == "ApplicationFrameWindow")
+        {
+            var hosted = NativeMethods.FindWindowExW(handle, 0, "Windows.UI.Core.CoreWindow", null);
+            if (hosted != 0)
+            {
+                NativeMethods.GetWindowThreadProcessId(hosted, out var hostedProcess);
+                if (hostedProcess != 0) return hostedProcess;
+            }
+        }
+        return processId;
+    }
+
     public static IReadOnlyList<DesktopWindow> List()
     {
         var foreground = NativeMethods.GetForegroundWindow();
@@ -119,23 +135,10 @@ public static class WindowEnumerator
                 return true;
             }
 
-            NativeMethods.GetWindowThreadProcessId(handle, out var processId);
-
             // A UWP app is hosted in ApplicationFrameHost.exe: the frame is the window on screen, but the
             // process the model needs is the app inside it. Otherwise "设置" is reported as the host and a
             // debug port or an elevation check is aimed at the wrong process.
-            if (string.Equals(GetClass(handle), "ApplicationFrameWindow", StringComparison.Ordinal))
-            {
-                var hosted = NativeMethods.FindWindowExW(handle, 0, "Windows.UI.Core.CoreWindow", null);
-                if (hosted != 0)
-                {
-                    NativeMethods.GetWindowThreadProcessId(hosted, out var hostedProcess);
-                    if (hostedProcess != 0)
-                    {
-                        processId = hostedProcess;
-                    }
-                }
-            }
+            var processId = ApplicationProcessId(handle);
 
             windows.Add(new DesktopWindow
             {
@@ -199,7 +202,7 @@ public static class WindowEnumerator
         return rect;
     }
 
-    private static bool IsCloaked(nint handle) =>
+    internal static bool IsCloaked(nint handle) =>
         NativeMethods.DwmGetWindowAttributeInt(
             handle,
             NativeMethods.DwmwaCloaked,

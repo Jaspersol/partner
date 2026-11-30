@@ -84,9 +84,10 @@ public sealed class DesktopBackgroundLiveTests
             """);
 
         var ports = new CdpRegistry();
+        var source = new CdpDomSource();
         var launch = new DesktopLaunchTool(startMenuRoots: null, ports: ports, inputMode: () => InputMode.Background);
         using var automation = new DesktopAutomation(
-            cdp: new CdpDomSource(),
+            cdp: source,
             cdpPorts: ports,
             desktopLaunch: launch,
             inputMode: () => InputMode.Background);
@@ -97,7 +98,7 @@ public sealed class DesktopBackgroundLiveTests
         try
         {
             var arguments = $"--remote-debugging-port={port} --user-data-dir=\"{profile}\" --no-first-run "
-                + $"--no-default-browser-check \"{page}\"";
+                + $"--no-default-browser-check --disable-sync \"{page}\"";
 
             var launched = await launch.InvokeAsync(
                 JsonSerializer.Serialize(new { target = browser, arguments }),
@@ -107,8 +108,7 @@ public sealed class DesktopBackgroundLiveTests
             Assert.Contains("后台启动", launched.Content, StringComparison.Ordinal);
             processId = int.Parse(Regex.Match(launched.Content, @"pid (\d+)").Groups[1].Value);
 
-            var source = new CdpDomSource();
-            var snapshot = await WaitForAsync(async () => await source.ReadAsync(port, null, CancellationToken.None) is { Elements.Count: > 0 } s ? s : null);
+            var snapshot = await WaitForAsync(async () => await source.ReadAsync(port, PageTitle, CancellationToken.None) is { Elements.Count: > 0 } s ? s : null);
             Assert.NotNull(snapshot);
 
             var window = await WaitForAsync(() => Task.FromResult(WindowEnumerator.List().FirstOrDefault(w => w.Title.Contains(PageTitle, StringComparison.Ordinal))));
@@ -118,6 +118,19 @@ public sealed class DesktopBackgroundLiveTests
             AssertForeground(foregroundBefore, "after the launch", window.Handle);
 
             var entityId = $"{window.Handle:x}";
+
+            async Task ConfirmFieldAsync(string expected)
+            {
+                string? actual = null;
+                for (var attempt = 0; attempt < 20; attempt++)
+                {
+                    actual = await source.EvaluateAsync(port, "document.getElementById('field')?.value", window.Title);
+                    if (actual == expected) return;
+                    await Task.Delay(100);
+                }
+
+                Assert.Equal(expected, actual);
+            }
 
             async Task<DesktopAction> ActAsync(ActionKind kind, ActionParams parameters)
             {
@@ -168,7 +181,7 @@ public sealed class DesktopBackgroundLiveTests
                 + $"{frame.Width}x{frame.Height} via {frame.Method}, iconic={NativeMethods.IsIconic(window.Handle)}, "
                 + $"centre pixel BGRA={Convert.ToHexString(frame.Bgra, ((frame.Height / 2 * frame.Width) + (frame.Width / 2)) * 4, 4)}, "
                 + $"page pixel BGRA={Convert.ToHexString(frame.Bgra, (((frame.Height / 2) * frame.Width) + 200) * 4, 4)}, "
-                + $"visibility={await source.EvaluateAsync(port, "document.visibilityState + \"/focus=\" + document.hasFocus()", null, CancellationToken.None)}");
+                + $"visibility={await source.EvaluateAsync(port, "document.visibilityState + \"/focus=\" + document.hasFocus()", window.Title)}");
 
             var target = (X: frame.ScreenRect!.X + button!.Value.X, Y: frame.ScreenRect.Y + button.Value.Y);
 
@@ -183,7 +196,8 @@ public sealed class DesktopBackgroundLiveTests
             Assert.StartsWith("cdp.click-at", click.Injection.Detail, StringComparison.Ordinal);
             Assert.False(click.Raised);
 
-            await WaitUntilAsync(async () => await TextOf(source, port, "log") == "已点击", "the page never saw the click");
+            await WaitUntilAsync(async () => await source.EvaluateAsync(port, "document.getElementById('log')?.textContent", window.Title) == "已点击",
+                "the page never saw the click");
 
             // How far off the click was, measured by the page itself: where it says the click arrived against
             // where it says the button is. A big button forgives a conversion that is a toolbar out; this does not.
@@ -191,7 +205,7 @@ public sealed class DesktopBackgroundLiveTests
                 port,
                 "(() => { const r = document.getElementById('press').getBoundingClientRect(); "
                 + "return { dx: window.__click.x - (r.left + r.width / 2), dy: window.__click.y - (r.top + r.height / 2) }; })()",
-                null,
+                window.Title,
                 CancellationToken.None);
             using var offsets = JsonDocument.Parse(landed!);
             var offsetX = offsets.RootElement.GetProperty("dx").GetDouble();
@@ -204,15 +218,17 @@ public sealed class DesktopBackgroundLiveTests
             Assert.False(onToolbar.Injection!.Posted);
             Assert.Contains("不在页面内容上", onToolbar.Injection.Detail, StringComparison.Ordinal);
 
-            await source.EvaluateAsync(port, "document.getElementById('field').focus()", null, CancellationToken.None);
+            Assert.Equal("true", await source.EvaluateAsync(port,
+                "(() => { const field = document.getElementById('field'); field.focus(); return document.activeElement === field; })()",
+                window.Title));
 
             var typed = await ActAsync(ActionKind.TypeText, new ActionParams { Text = "你好abc" });
             Assert.True(typed.Injection!.Posted, typed.Injection.Detail);
-            Assert.Equal("你好abc", await ValueOf(source, port, "field"));
+            await ConfirmFieldAsync("你好abc");
 
             var backspace = await ActAsync(ActionKind.KeyPress, new ActionParams { VirtualKey = 0x08 });
             Assert.True(backspace.Injection!.Posted, backspace.Injection.Detail);
-            Assert.Equal("你好ab", await ValueOf(source, port, "field"));
+            await ConfirmFieldAsync("你好ab");
 
             // A shortcut selects and does not type its letter over the selection.
             var selectAll = await ActAsync(ActionKind.KeyPress, new ActionParams
@@ -221,14 +237,23 @@ public sealed class DesktopBackgroundLiveTests
                 Modifiers = new ushort[] { InputInjector.VirtualControl },
             });
             Assert.True(selectAll.Injection!.Posted, selectAll.Injection.Detail);
-            await ActAsync(ActionKind.TypeText, new ActionParams { Text = "X" });
-            Assert.Equal("X", await ValueOf(source, port, "field"));
+            var replaced = await ActAsync(ActionKind.TypeText, new ActionParams { Text = "X" });
+            Assert.True(replaced.Injection!.Posted, replaced.Injection.Detail);
+            await ConfirmFieldAsync("X");
 
+            var beforeScroll = await source.EvaluateAsync(port, "window.scrollY", window.Title);
             var scrolled = await ActAsync(ActionKind.Scroll, new ActionParams { X = target.X, Y = target.Y, ScrollDelta = -3 });
             Assert.True(scrolled.Injection!.Posted, scrolled.Injection.Detail);
-            await WaitUntilAsync(
-                async () => double.Parse(await source.EvaluateAsync(port, "window.scrollY", null, CancellationToken.None) ?? "0", System.Globalization.CultureInfo.InvariantCulture) > 100,
-                "the page did not scroll down");
+            var scrollPosition = beforeScroll;
+            var startingY = double.Parse(beforeScroll!, System.Globalization.CultureInfo.InvariantCulture);
+            for (var attempt = 0; attempt < 40; attempt++)
+            {
+                scrollPosition = await source.EvaluateAsync(port, "window.scrollY", window.Title);
+                if (double.TryParse(scrollPosition, System.Globalization.CultureInfo.InvariantCulture, out var y) && y > startingY + 100) break;
+                await Task.Delay(100);
+            }
+            Assert.True(double.TryParse(scrollPosition, System.Globalization.CultureInfo.InvariantCulture, out var finalY)
+                && finalY > startingY + 100, $"the page did not scroll down ({beforeScroll} → {scrollPosition ?? "null"})");
 
             NativeMethods.ShowWindow(window.Handle, 7); // SW_SHOWMINNOACTIVE
             Assert.True(NativeMethods.IsIconic(window.Handle));
@@ -484,12 +509,6 @@ public sealed class DesktopBackgroundLiveTests
 
         return count < 500 ? null : ((int)(sumX / count), (int)(sumY / count));
     }
-
-    private static async Task<string?> TextOf(CdpDomSource source, int port, string id) =>
-        await source.EvaluateAsync(port, $"document.getElementById('{id}').textContent", null, CancellationToken.None);
-
-    private static async Task<string?> ValueOf(CdpDomSource source, int port, string id) =>
-        await source.EvaluateAsync(port, $"document.getElementById('{id}').value", null, CancellationToken.None);
 
     private static async Task<T?> WaitForAsync<T>(Func<Task<T?>> read) where T : class
     {

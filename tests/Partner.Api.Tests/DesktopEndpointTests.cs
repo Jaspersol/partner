@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using Partner.Api.Agents;
 using Partner.Api.Settings;
@@ -115,6 +116,129 @@ public sealed partial class ViewEndpointsTests
         });
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task An_http_action_rejects_a_control_from_a_different_named_window()
+    {
+        await _http.PutSettingsAsync(new { desktop = new { enabled = true } });
+        using var fixture = new DesktopEndpointWindow();
+        var observation = await _http.PostAsync($"/api/desktop/observe?entityId={fixture.Id}", null);
+        observation.EnsureSuccessStatusCode();
+        var body = await observation.Content.ReadFromJsonAsync<JsonElement>();
+        var window = Assert.Single(body.GetProperty("entities").EnumerateArray());
+        var button = Assert.Single(window.GetProperty("elements").EnumerateArray(), element =>
+            element.GetProperty("name").GetString() == "Partner HTTP button");
+
+        var response = await _http.PostAsJsonAsync("/api/desktop/act", new
+        {
+            kind = "LeftClick", entityId = "different-window", elementId = button.GetProperty("elementId").GetString(),
+        });
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var error = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Contains("INVALID_ARGS", error.GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task Http_invokes_the_named_button_without_screen_coordinates_or_model_approval()
+    {
+        await _http.PutSettingsAsync(new { desktop = new { enabled = true, approval = "all", inputMode = "background" } });
+        using var fixture = new DesktopEndpointWindow();
+        var observation = await _http.PostAsync($"/api/desktop/observe?entityId={fixture.Id}", null);
+        observation.EnsureSuccessStatusCode();
+
+        var response = await _http.PostAsJsonAsync("/api/desktop/act", new
+        {
+            kind = "LeftClick", entityId = fixture.Id, target = new { name = "Partner HTTP button", role = "Button" },
+        });
+
+        response.EnsureSuccessStatusCode();
+        var action = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.True(action.GetProperty("guardPassed").GetBoolean());
+        Assert.Equal("uia", action.GetProperty("method").GetString());
+        Assert.True(fixture.Clicked.Wait(TimeSpan.FromSeconds(1)));
+    }
+
+    private sealed class DesktopEndpointWindow : IDisposable
+    {
+        private const uint Visible = 0x10000000;
+        private readonly ManualResetEventSlim _started = new();
+        private readonly Thread _thread;
+        private nint _window;
+
+        public string Id => _window.ToString("x");
+        public ManualResetEventSlim Clicked { get; } = new();
+        private readonly WindowProcedure _windowProcedure;
+        private nint _previousProcedure;
+
+        public DesktopEndpointWindow()
+        {
+            _windowProcedure = (window, message, wParam, lParam) =>
+            {
+                if (message == 0x0111 && wParam == 1 && lParam != 0) Clicked.Set();
+                return CallWindowProcW(_previousProcedure, window, message, wParam, lParam);
+            };
+            _thread = new Thread(() =>
+            {
+                _window = CreateWindowExW(0x08000000, "STATIC", "Partner HTTP regression", Visible | 0x80000000,
+                    20, 20, 200, 110, 0, 0, 0, 0);
+                if (_window != 0)
+                {
+                    _previousProcedure = SetWindowLongPtrW(_window, -4, Marshal.GetFunctionPointerForDelegate(_windowProcedure));
+                    CreateWindowExW(0, "BUTTON", "Partner HTTP button", Visible | 0x40000000,
+                        20, 20, 140, 36, _window, 1, 0, 0);
+                }
+                _started.Set();
+                while (GetMessageW(out var message, 0, 0, 0) > 0) DispatchMessageW(ref message);
+            }) { IsBackground = true };
+            _thread.Start();
+            Assert.True(_started.Wait(TimeSpan.FromSeconds(3)) && _window != 0);
+        }
+
+        public void Dispose()
+        {
+            PostThreadMessageW(GetWindowThreadProcessId(_window, 0), 0x0012, 0, 0);
+            _thread.Join(TimeSpan.FromSeconds(3));
+            Clicked.Dispose();
+            _started.Dispose();
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct Message
+        {
+            public nint Hwnd;
+            public uint Id;
+            public nuint WParam;
+            public nint LParam;
+            public uint Time;
+            public int X, Y;
+            public uint Private;
+        }
+
+        private delegate nint WindowProcedure(nint hwnd, uint message, nint wParam, nint lParam);
+
+        [DllImport("user32.dll")]
+        private static extern nint SetWindowLongPtrW(nint hwnd, int index, nint value);
+
+        [DllImport("user32.dll")]
+        private static extern nint CallWindowProcW(nint previous, nint hwnd, uint message, nint wParam, nint lParam);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern nint CreateWindowExW(uint ex, string cls, string title, uint style, int x, int y, int width,
+            int height, nint parent, nint menu, nint instance, nint parameter);
+
+        [DllImport("user32.dll")]
+        private static extern int GetMessageW(out Message message, nint hwnd, uint min, uint max);
+
+        [DllImport("user32.dll")]
+        private static extern nint DispatchMessageW(ref Message message);
+
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(nint hwnd, nint process);
+
+        [DllImport("user32.dll")]
+        private static extern bool PostThreadMessageW(uint thread, uint message, nint wParam, nint lParam);
     }
 
     [Fact]

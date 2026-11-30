@@ -35,6 +35,10 @@ public sealed record DesktopAction
     public InjectionResult? Injection { get; init; }
 
     public VerifyResult? PostVerify { get; init; }
+
+    public bool AlreadySatisfied { get; init; }
+
+    public string? Method { get; init; }
 }
 
 public sealed record DesktopLatency(double P50Ms, double P99Ms, double MaxMs);
@@ -84,7 +88,7 @@ public sealed record ShownPicture(
 /// </list>
 /// </para>
 /// </summary>
-public sealed class DesktopAutomation : IDisposable
+public sealed partial class DesktopAutomation : IDisposable
 {
     private readonly IScreenCapture _capture;
     private readonly InputInjector _injector;
@@ -94,17 +98,17 @@ public sealed class DesktopAutomation : IDisposable
     private readonly TimeProvider _clock;
     private readonly Func<int, int, PointTarget> _hitTest;
 
-    /// <summary>Overridable so the cheap capture path is exercised without a real foreground window.</summary>
+    /// <summary>Overridable so input can be checked without making a real window foreground.</summary>
     private readonly Func<nint, bool> _isForeground;
 
-    /// <summary>Overridable alongside <see cref="_isForeground"/>, for the same reason.</summary>
+    /// <summary>The current bounds of the virtual desktop.</summary>
     private readonly Func<VirtualDesktop> _virtualDesktop;
 
     /// <summary>
     /// One window's UI Automation walk. Overridable so an observation can be driven, with a chosen truncation
     /// reason, without a real desktop.
     /// </summary>
-    private readonly Func<nint, string, (IReadOnlyList<UiElement> Elements, IReadOnlyList<IUiNode> Nodes, WalkStopReason Stopped)> _walk;
+    private readonly Func<nint, string, bool, (IReadOnlyList<UiElement> Elements, IReadOnlyList<IUiNode> Nodes, WalkStopReason Stopped)> _walk;
 
     /// <summary>
     /// Top-level window enumeration. Overridable for the same reason as <see cref="_walk"/>: which windows an
@@ -246,9 +250,11 @@ public sealed class DesktopAutomation : IDisposable
         Func<nint, string, (IReadOnlyList<UiElement> Elements, IReadOnlyList<IUiNode> Nodes, WalkStopReason Stopped)>? walk = null,
         Func<InputMode>? inputMode = null,
         Func<nint, PixelRect?>? clientRect = null,
-        Func<IReadOnlyList<DesktopWindow>>? windows = null)
+        Func<IReadOnlyList<DesktopWindow>>? windows = null,
+        IReadOnlyList<IMediaKeyboardDevice>? mediaKeyboards = null)
     {
         _inputMode = inputMode ?? (() => InputMode.Foreground);
+        _mediaKeyboards = mediaKeyboards?.ToArray() ?? [];
         _clientRect = clientRect ?? (handle =>
         {
             if (!NativeMethods.GetClientRect(handle, out var size))
@@ -265,7 +271,7 @@ public sealed class DesktopAutomation : IDisposable
         // Both seams exist so the observation's shared state can be exercised without a real desktop: a walk
         // that returns a chosen truncation reason drives the concurrent case, and window enumeration is a real
         // API that would otherwise decide which windows the test is about.
-        _walk = walk ?? UiaTree.ReadNumberedWithNodes;
+        _walk = walk is null ? UiaTree.ReadNumberedWithNodes : (handle, id, _) => walk(handle, id);
         _windows = windows ?? WindowEnumerator.List;
         _capture = capture ?? new GdiScreenCapture();
         _injector = injector ?? new InputInjector();
@@ -298,7 +304,8 @@ public sealed class DesktopAutomation : IDisposable
                 },
                 (port, title, token) => cdp.ScreenshotAsync(port, title, token),
                 _clientRect,
-                handle => _lastObservation?.Find(handle.ToString("x"))?.Label);
+                handle => _lastObservation?.Find(handle.ToString("x"))?.Label,
+                cdp.ViewportAsync);
             _verifier = new PostActionVerifier(_capture, verifyBudget);
         }
         _launch = desktopLaunch;
@@ -321,6 +328,11 @@ public sealed class DesktopAutomation : IDisposable
 
     public IScreenCapture Capture => _capture;
 
+    public Task<CaptureResult> CaptureWindowAsync(nint handle, CancellationToken ct = default) =>
+        _capture.CaptureWindowAsync(handle, CaptureOptions, ct);
+
+    private WindowCaptureOptions CaptureOptions => new(Mode != InputMode.Background, () => Mode != InputMode.Background);
+
     /// <summary>The telemetry sink, when one was wired; the tools record their own halves through it.</summary>
     public ITelemetrySink? Telemetry => _telemetry;
 
@@ -340,7 +352,7 @@ public sealed class DesktopAutomation : IDisposable
             desktop.X, desktop.Y, desktop.Width, desktop.Height, ct).ConfigureAwait(false);
 
         return frame.Ok
-            ? frame with { ScreenRect = new PixelRect(desktop.X, desktop.Y, desktop.Width, desktop.Height) }
+            ? frame with { Scope = CaptureScope.Desktop, ScreenRect = new PixelRect(desktop.X, desktop.Y, desktop.Width, desktop.Height) }
             : frame;
     }
 
@@ -481,7 +493,7 @@ public sealed class DesktopAutomation : IDisposable
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(entityId);
 
-        var (elements, _, _) = _walk(ParseHandle(entityId), entityId);
+        var (elements, _, _) = _walk(ParseHandle(entityId), entityId, false);
         return elements;
     }
 
@@ -498,7 +510,8 @@ public sealed class DesktopAutomation : IDisposable
         ObserveScope scope = ObserveScope.Action,
         int payloadBytes = 0,
         string? elementsFor = null,
-        Func<DesktopWindow, bool>? walkWindow = null)
+        Func<DesktopWindow, bool>? walkWindow = null,
+        bool includeShortcuts = false)
     {
         var watch = System.Diagnostics.Stopwatch.StartNew();
         var windows = _windows();
@@ -556,7 +569,7 @@ public sealed class DesktopAutomation : IDisposable
             WalkStopReason stopped;
             try
             {
-                (numbered, nodes, stopped) = _walk(window.Handle, windowId);
+                (numbered, nodes, stopped) = _walk(window.Handle, windowId, includeShortcuts);
             }
             catch (Exception error)
             {
@@ -722,7 +735,9 @@ public sealed class DesktopAutomation : IDisposable
         string entityId,
         ActionKind kind,
         ActionParams parameters,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? expectedObservationId = null,
+        DesktopToolPolicy? policy = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(entityId);
         ArgumentNullException.ThrowIfNull(parameters);
@@ -742,6 +757,9 @@ public sealed class DesktopAutomation : IDisposable
             return Refused(actionId, observation.ObsId, entityId, kind, parameters, "entity_not_found");
         }
 
+        if (expectedObservationId is not null && observation.ObsId != expectedObservationId)
+            return Refused(actionId, observation.ObsId, entityId, kind, parameters, "stale_element");
+
         _recentWindowId = entityId;
 
         var lease = _leases.Peek(entityId);
@@ -752,6 +770,10 @@ public sealed class DesktopAutomation : IDisposable
         }
 
         var handle = ParseHandle(entityId);
+        if (kind == ActionKind.Media)
+        {
+            return Refused(actionId, observation.ObsId, entityId, kind, parameters, "媒体动作需要解析 mediaAction 和目标");
+        }
 
         // A hung window would make every RPC or capture in this action wait out its own timeout. The probe
         // answers the same question first, in about two seconds, and names the reason.
@@ -787,7 +809,7 @@ public sealed class DesktopAutomation : IDisposable
         }
 
         var before = verifiesAfterwards && watched is null
-            ? await _capture.CaptureWindowAsync(handle, ct).ConfigureAwait(false)
+            ? await CaptureWindowAsync(handle, ct).ConfigureAwait(false)
             : CaptureResult.Failed("skipped", watched is null ? "aim-only kind does not need a before-frame" : "verified by control state");
 
         // A control the model named is acted on through UI Automation when the control supports a pattern for
@@ -799,26 +821,36 @@ public sealed class DesktopAutomation : IDisposable
         // controls at all: there, "the control" is a DOM node and the way to press it is to press that node.
         var mode = _inputMode();
         var background = mode != InputMode.Foreground;
+        var method = "sendinput";
+        if (!TargetStillMatches()) return Refused(actionId, observation.ObsId, entityId, kind, parameters, "stale_element");
 
         // Typing into a page's own field starts with that field holding the focus: the page's debug protocol
         // inserts text wherever the focus is, and the field the model named is not necessarily it.
         if (background && kind == ActionKind.TypeText && parameters.ElementId is { Length: > 0 } fieldId)
         {
-            await TryActDomAsync(handle, entityId, fieldId, ActionKind.Focus, ct).ConfigureAwait(false);
+            DesktopMutationLock.ThrowIfCancelledOrUnauthorized(ct);
+            if (await TryActDomAsync(handle, entityId, fieldId, ActionKind.Focus, ct).ConfigureAwait(false) is { Ok: false })
+            {
+                return Refused(actionId, observation.ObsId, entityId, kind, parameters, "stale_element");
+            }
         }
 
+        DesktopMutationLock.ThrowIfCancelledOrUnauthorized(ct);
         var injection = parameters.ElementId is { Length: > 0 } domElementId
             ? await TryActDomAsync(handle, entityId, domElementId, kind, ct).ConfigureAwait(false) is { } dom
-                ? new InjectionResult(dom.Ok, 0, $"{dom.Method}：{dom.Detail}")
+                ? FromInvocation(dom)
                 : ElementPattern(handle, entityId, kind, parameters, WalkOf(entityId), background, ct)
             : ElementPattern(handle, entityId, kind, parameters, WalkOf(entityId), background, ct);
 
         // The pattern layer refused because the index no longer names the observed control. A coordinate
         // fallback would click whatever moved into that place, which is the wrong action.
-        if (injection?.Detail.StartsWith("uia.stale", StringComparison.Ordinal) == true)
+        if (injection?.Detail.StartsWith("uia.stale", StringComparison.Ordinal) == true
+            || injection?.Detail.StartsWith("cdp.stale", StringComparison.Ordinal) == true)
         {
             return Refused(actionId, observation.ObsId, entityId, kind, parameters, "stale_element");
         }
+
+        if (injection is not null) method = injection.Detail.StartsWith("cdp.", StringComparison.Ordinal) ? "cdp.dom" : "uia";
 
         var raised = false;
 
@@ -826,6 +858,7 @@ public sealed class DesktopAutomation : IDisposable
         // applies and the foreground path below is what is left; a refusal means the mode forbids that path.
         if (injection is null && background)
         {
+            if (!TargetStillMatches()) return Refused(actionId, observation.ObsId, entityId, kind, parameters, "stale_element");
             var (carried, refusal) = await RouteInBackgroundAsync(mode, kind, handle, entity, parameters, ct).ConfigureAwait(false);
             if (refusal is not null)
             {
@@ -833,10 +866,14 @@ public sealed class DesktopAutomation : IDisposable
             }
 
             injection = carried;
+            if (carried is not null) method = carried.Detail.StartsWith("cdp.", StringComparison.Ordinal) ? "cdp.input" : "win32.restore";
         }
 
         if (injection is null)
         {
+            DesktopMutationLock.ThrowIfCancelledOrUnauthorized(ct);
+            if (Mode != mode || !TargetStillMatches())
+                return Refused(actionId, observation.ObsId, entityId, kind, parameters, "stale_element");
             // UIPI first, before anything touches the user's window order: an elevated target swallows this
             // process's SendInput silently, so focusing and raising it would move the user's foreground for an
             // action that was never going to land. A UI Automation pattern, the path above, crosses integrity
@@ -845,6 +882,11 @@ public sealed class DesktopAutomation : IDisposable
             if (DeliversInput(kind) && _integrity(handle) is { } uiPiDenied)
             {
                 return Refused(actionId, observation.ObsId, entityId, kind, parameters, uiPiDenied);
+            }
+
+            if (kind is (ActionKind.KeyPress or ActionKind.TypeText) && !_isForeground(handle))
+            {
+                return Refused(actionId, observation.ObsId, entityId, kind, parameters, "目标窗口当前没有前台焦点");
             }
 
             // Before injecting: the point has to be somewhere the target can receive it. Injected input is
@@ -865,6 +907,7 @@ public sealed class DesktopAutomation : IDisposable
             }
 
             injection = Inject(kind, handle, parameters);
+            if (kind == ActionKind.Focus) method = "win32.focus";
         }
 
         VerifyResult? verify;
@@ -902,7 +945,14 @@ public sealed class DesktopAutomation : IDisposable
             Raised = raised,
             Injection = injection,
             PostVerify = verify,
+            Method = method,
         };
+
+        bool TargetStillMatches() => expectedObservationId is null
+            || (ReferenceEquals(_lastObservation, observation)
+                && WindowEnumerator.ApplicationProcessId(handle) == (uint)entity.ProcessId
+                && WindowEnumerator.TryGetProcessStartTicks((uint)entity.ProcessId) == entity.ProcessStartTicks
+                && policy?.Allows(WindowEnumerator.GetTitle(handle)) != false);
     }
 
     /// <summary>
@@ -938,9 +988,10 @@ public sealed class DesktopAutomation : IDisposable
             ? null
             : observation.FindElement(elementId)?.Rect;
 
+        var options = CaptureOptions;
         return region is { } named && !named.IsEmpty
-            ? _verifier.VerifyScreenRegionAsync(handle, named, before, ct, CanCaptureRegion(handle, named))
-            : _verifier.VerifyAsync(handle, whole, before, ct);
+            ? _verifier.VerifyScreenRegionAsync(handle, named, before, ct, windowCapture: options)
+            : _verifier.VerifyAsync(handle, whole, before, ct, options);
     }
 
     /// <summary>
@@ -977,29 +1028,6 @@ public sealed class DesktopAutomation : IDisposable
     }
 
     /// <summary>
-    /// Whether the region's pixels can be copied off the screen instead of re-rendering the whole window.
-    /// <para>
-    /// Only when the target is the foreground window. A screen BitBlt copies whatever is actually at those
-    /// pixels, so anything drawn on top (another application, a tooltip, this agent's own window) would be
-    /// compared against the target's own content and read as a change the target never made. The foreground
-    /// window is the one thing that guarantees nothing is on top of it, and it is also the state the occlusion
-    /// guard leaves a coordinate action in, so the cheap path is the common case.
-    /// </para>
-    /// </summary>
-    private bool CanCaptureRegion(nint handle, PixelRect region)
-    {
-        if (region.Width <= 0 || region.Height <= 0)
-        {
-            return false;
-        }
-
-        // Off the virtual desktop cannot be copied, and a minimized window's rectangle is a -32000 stub.
-        return !NativeMethods.IsIconic(handle)
-            && _isForeground(handle)
-            && _virtualDesktop().Contains(region.X, region.Y);
-    }
-
-    /// <summary>
     /// The last walk of one window, when this process has one, so a pattern call can use it instead of walking
     /// the same tree again. Null when the window was never walked here, and then the act walks it.
     /// </summary>
@@ -1025,7 +1053,8 @@ public sealed class DesktopAutomation : IDisposable
     public async Task<int> AddDomElementsAsync(
         string? entityId = null,
         CancellationToken ct = default,
-        IReadOnlySet<string>? onlyWindows = null)
+        IReadOnlySet<string>? onlyWindows = null,
+        bool includeShortcuts = false)
     {
         // The observation this call was asked about, held for the whole call. Re-reading the field after each await
         // would let a newer observation (another tool call is allowed to observe meanwhile) receive this one's controls.
@@ -1069,12 +1098,12 @@ public sealed class DesktopAutomation : IDisposable
             }
 
             var client = _clientOrigin(ParseHandle(entity.EntityId));
-            if (client.X < 0)
+            if (client == (-1, -1))
             {
                 continue;
             }
 
-            var page = await _cdp.ReadAsync(debugPort, entity.Label, ct).ConfigureAwait(false);
+            var page = await _cdp.ReadAsync(debugPort, entity.Label, ct, includeShortcuts).ConfigureAwait(false);
             if (page is null)
             {
                 continue;
@@ -1088,11 +1117,6 @@ public sealed class DesktopAutomation : IDisposable
                     client.Y,
                     page.DevicePixelRatio))
                 .ToList();
-
-            if (elements.Count == 0)
-            {
-                continue;
-            }
 
             // Only this window's own DOM elements are replaced: a fresh UI Automation walk already cleared
             // them, and adding again has to leave exactly one copy rather than accumulate.
@@ -1111,6 +1135,14 @@ public sealed class DesktopAutomation : IDisposable
                         .Where(existing => !IsDomElementOf(existing, entity.EntityId))
                         .Concat(elements)
                         .ToList());
+                if (page.DocumentId is { } documentId)
+                {
+                    observation.DomDocuments[entity.EntityId] = (documentId, !page.Truncated);
+                }
+                else
+                {
+                    observation.DomDocuments.Remove(entity.EntityId);
+                }
             }
 
             added += elements.Count;
@@ -1123,6 +1155,18 @@ public sealed class DesktopAutomation : IDisposable
     internal static bool IsDomElementOf(UiElement element, string windowId) =>
         string.Equals(element.WindowId, windowId, StringComparison.Ordinal)
         && element.ElementId.Contains(DomMarker, StringComparison.Ordinal);
+
+    private bool HasCompleteDomRead(DesktopObservation observation, string windowId, string documentId) =>
+        HasDomRead(observation, windowId, documentId, requireComplete: true);
+
+    private bool HasDomRead(DesktopObservation observation, string windowId, string documentId, bool requireComplete = false)
+    {
+        lock (_domGate)
+        {
+            return observation.DomDocuments.TryGetValue(windowId, out var observed)
+                && observed.Id == documentId && (!requireComplete || observed.Complete);
+        }
+    }
 
     /// <summary>
     /// Marks every control whose identity is shared with another control in the same window. Identity is name,
@@ -1190,7 +1234,8 @@ public sealed class DesktopAutomation : IDisposable
             return null;
         }
 
-        return await _cdp.ActAsync(debugPort, elementId[(marker + DomMarker.Length)..], entity.Label, ct).ConfigureAwait(false);
+        return await _cdp.ActAsync(debugPort, elementId[(marker + DomMarker.Length)..], entity.Label, ct,
+            focusOnly: kind == ActionKind.Focus).ConfigureAwait(false);
     }
 
     /// <summary>Acts on a named control through its UI Automation pattern, or null when that does not apply: the
@@ -1217,8 +1262,11 @@ public sealed class DesktopAutomation : IDisposable
 
         return invocation is null
             ? null
-            : new InjectionResult(invocation.Ok, 0, $"{invocation.Method}：{invocation.Detail}");
+            : FromInvocation(invocation);
     }
+
+    private static InjectionResult FromInvocation(UiaInvocation invocation) =>
+        new(invocation.Ok, 0, $"{invocation.Method}：{invocation.Detail}") { Evidence = invocation.Evidence };
 
     /// <summary>
     /// Whether an action on this window can be delivered without the window being in front.
@@ -1238,7 +1286,7 @@ public sealed class DesktopAutomation : IDisposable
     };
 
     /// <summary>Whether the window's process opened a debug port this agent can talk to.</summary>
-    private bool HasPage(UiEntity? entity) =>
+    internal bool HasPage(UiEntity? entity) =>
         entity is not null && _cdp is not null && _cdpPorts?.PortOf(entity.ProcessId) is not null;
 
     /// <summary>
@@ -1360,7 +1408,7 @@ public sealed class DesktopAutomation : IDisposable
                 return null;
         }
 
-        return done is null ? null : new InjectionResult(done.Ok, 0, $"{done.Method}：{done.Detail}");
+        return done is null ? null : FromInvocation(done);
     }
 
     /// <summary>
@@ -1589,7 +1637,7 @@ public sealed class DesktopAutomation : IDisposable
 
     public void Dispose()
     {
-        // Nothing unmanaged is held across calls: GDI objects are released inside each capture.
+        SuccessfulMediaMethods.Dispose();
     }
 
     /// <summary>

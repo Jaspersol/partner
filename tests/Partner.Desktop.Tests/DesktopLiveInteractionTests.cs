@@ -401,6 +401,49 @@ public sealed class DesktopLiveInteractionTests
                 + $"window={window.Rect.Width}x{window.Rect.Height} frame={frame.Width}x{frame.Height}");
     }
 
+    [LiveDesktopFact]
+    public async Task Windows_graphics_capture_returns_only_the_target_pixels_with_its_window_bounds()
+    {
+        if (!global::Windows.Graphics.Capture.GraphicsCaptureSession.IsSupported()) return;
+        using var host = new ButtonWindow();
+        var identity = WindowEnumerator.IdentityOf(host.Handle)!.Value;
+        var frame = await Task.Run(() => Capture.GraphicsCapture.TryCaptureAsync(host.Handle, identity, CancellationToken.None));
+
+        Assert.NotNull(frame);
+        Assert.True(frame.Ok, frame.Error);
+        Assert.Equal("wgc.window", frame.Method);
+        Assert.Equal(new PixelRect(identity.X, identity.Y, identity.Width, identity.Height), frame.ScreenRect);
+        var marker = FindColour(frame.Bgra, frame.Width, frame.Height, ButtonWindow.MarkerColour);
+        Assert.InRange(marker.X, host.MarkerRect.X - identity.X - 2, host.MarkerRect.X - identity.X + 2);
+        Assert.InRange(marker.Y, host.MarkerRect.Y - identity.Y - 2, host.MarkerRect.Y - identity.Y + 2);
+    }
+
+    [LiveDesktopFact]
+    public async Task A_covered_window_capture_keeps_its_own_pixels_and_refuses_a_visible_screen_copy()
+    {
+        using var target = new ButtonWindow("partner capture target", new Point(150, 150));
+        using var cover = new ButtonWindow("partner capture cover", new Point(110, 110));
+        cover.Raise();
+        var identity = WindowEnumerator.IdentityOf(target.Handle)!.Value;
+        var bounds = new PixelRect(identity.X, identity.Y, identity.Width, identity.Height);
+        Assert.False(Capture.GdiScreenCapture.IsVisible(target.Handle, bounds));
+        GetCursorPos(out var cursor);
+        var foreground = Partner.Desktop.Interop.NativeMethods.GetForegroundWindow();
+
+        using var automation = new DesktopAutomation(inputMode: () => InputMode.Background);
+        var frame = await automation.CaptureWindowAsync(target.Handle);
+
+        Assert.True(frame.Ok, frame.Error);
+        Assert.NotEqual("gdi.bitblt", frame.Method);
+        Assert.Equal(bounds, frame.ScreenRect);
+        var marker = FindColour(frame.Bgra, frame.Width, frame.Height, ButtonWindow.MarkerColour);
+        Assert.InRange(marker.X, target.MarkerRect.X - identity.X - 2, target.MarkerRect.X - identity.X + 2);
+        Assert.InRange(marker.Y, target.MarkerRect.Y - identity.Y - 2, target.MarkerRect.Y - identity.Y + 2);
+        Assert.Equal(foreground, Partner.Desktop.Interop.NativeMethods.GetForegroundWindow());
+        GetCursorPos(out var after);
+        Assert.Equal((cursor.X, cursor.Y), (after.X, after.Y));
+    }
+
     /// <summary>Topmost-leftmost pixel of an exact BGRA colour, or (-1,-1) when it is not there.</summary>
     private static (int X, int Y) FindColour(byte[] bgra, int width, int height, System.Drawing.Color colour)
     {
@@ -501,21 +544,31 @@ public sealed class DesktopLiveInteractionTests
     /// test. UIA can only be proven against a live control — a stub would prove nothing about the walk, the
     /// pattern lookup or the cross-thread invoke.
     /// </summary>
-    private sealed class ButtonWindow : IDisposable
+    internal sealed class ButtonWindow : IDisposable
     {
+        private sealed class TestForm(bool showWithoutActivation) : Form
+        {
+            protected override bool ShowWithoutActivation => showWithoutActivation;
+        }
+
         private readonly string _title;
         private readonly Point _location;
         private readonly bool _topMost;
+        private readonly bool _showWithoutActivation;
+        private readonly string _buttonText;
         private readonly ManualResetEventSlim _ready = new(false);
         private readonly ManualResetEventSlim _closed = new(false);
         private readonly Thread _thread;
         private Form? _form;
 
-        public ButtonWindow(string title = "partner-uia-live-test", Point? location = null, bool topMost = true)
+        public ButtonWindow(string title = "partner-uia-live-test", Point? location = null, bool topMost = true,
+            bool showWithoutActivation = false, string buttonText = "提交")
         {
             _title = title;
             _location = location ?? new Point(60, 60);
             _topMost = topMost;
+            _showWithoutActivation = showWithoutActivation;
+            _buttonText = buttonText;
 
             _thread = new Thread(Run) { IsBackground = true };
             _thread.SetApartmentState(ApartmentState.STA);
@@ -539,6 +592,9 @@ public sealed class DesktopLiveInteractionTests
         public (int X, int Y) BlankPoint { get; private set; }
 
         public ManualResetEventSlim Pressed { get; } = new(false);
+
+        private int _clickCount;
+        public int ClickCount => Volatile.Read(ref _clickCount);
 
         /// <summary>A colour nothing else in the window uses; the alignment test looks for it in a capture.</summary>
         public static System.Drawing.Color MarkerColour { get; } = System.Drawing.Color.FromArgb(0x11, 0x77, 0xCC);
@@ -572,7 +628,7 @@ public sealed class DesktopLiveInteractionTests
 
         private void Run()
         {
-            _form = new Form
+            _form = new TestForm(_showWithoutActivation)
             {
                 Text = _title,
                 ClientSize = new Size(360, 200),
@@ -584,13 +640,17 @@ public sealed class DesktopLiveInteractionTests
 
             var button = new Button
             {
-                Text = "提交",
+                Text = _buttonText,
                 Name = "submit",
                 Location = new Point(40, 40),
                 Size = new Size(160, 44),
             };
 
-            button.Click += (_, _) => Pressed.Set();
+            button.Click += (_, _) =>
+            {
+                Interlocked.Increment(ref _clickCount);
+                Pressed.Set();
+            };
             _form.Controls.Add(button);
 
             // A colour nothing else in the window uses, at a known client position: the oracle for "is the

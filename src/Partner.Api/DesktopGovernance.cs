@@ -57,6 +57,23 @@ public sealed class DesktopGovernance(ApiContext context, bool mainAgent = false
         return decision with { IsStillAuthorized = () => _context.Settings.Snapshot().Revision == revision };
     }
 
+    public GovernanceDecision DecideResolved(string toolName, string argumentsJson)
+    {
+        if (toolName != "desktop_act") return Decide(toolName, argumentsJson);
+        var (settings, revision) = _context.Settings.Snapshot();
+        if (!OwnsTool(settings, toolName) || !settings.Desktop.Enabled)
+            return new GovernanceDecision(ToolDecision.Deny, "桌面能力或工具归属已变化");
+
+        var gear = ApprovalGears.Normalize(settings.Desktop.Approval);
+        var system = SystemShortcutGuard.DescribeBlocked(argumentsJson);
+        var decision = gear == ApprovalGears.All || (system is not null && gear != ApprovalGears.None)
+            ? ToolDecision.Ask : ToolDecision.Allow;
+        return new GovernanceDecision(decision, system ?? "在已确认前台焦点的目标窗口发送应用快捷键")
+        {
+            IsStillAuthorized = () => _context.Settings.Snapshot().Revision == revision,
+        };
+    }
+
     private bool OwnsTool(RuntimeSettings settings, string toolName)
     {
         var kind = Agents.AgentRouting.ClassifyNativeTool(toolName);

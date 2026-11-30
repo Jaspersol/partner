@@ -22,6 +22,16 @@ public enum Route
 /// </summary>
 public static class BackgroundRoute
 {
+    internal static IEnumerable<MediaMethod> MediaCandidates(InputMode mode, IEnumerable<MediaMethod> candidates)
+    {
+        var allowed = candidates.Where(method => method != MediaMethod.None
+            && (mode != InputMode.Background || !NeedsForeground(method))).Distinct();
+        return mode == InputMode.Auto ? allowed.OrderBy(NeedsForeground) : allowed;
+    }
+
+    internal static bool NeedsForeground(MediaMethod method) =>
+        method is MediaMethod.Shortcut or MediaMethod.VirtualHid or MediaMethod.ExternalHardware;
+
     /// <param name="mode">What the setting allows.</param>
     /// <param name="kind">The action.</param>
     /// <param name="hasPage">Whether the target window has a page debug port this agent can reach.</param>

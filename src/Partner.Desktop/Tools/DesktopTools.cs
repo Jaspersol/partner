@@ -68,13 +68,16 @@ public sealed class DesktopObserveTool(DesktopAutomation automation, DesktopTool
           "roles":{"type":"array","items":{"type":"string"},"description":"只列这些类型的控件，如 [\"Button\",\"Edit\"]"},
           "nameContains":{"type":"string","description":"只列名称包含这个文字的控件"},
           "offset":{"type":"integer","description":"每个窗口跳过前多少个匹配的控件，用来翻页；上一次结果里的 nextOffset 就是下一页的起点"},
-          "compact":{"type":"boolean","description":"true 时不返回每个控件的 clickAt（按 elementId 操作不需要坐标），结果更短"}
+          "compact":{"type":"boolean","description":"true 时不返回每个控件的 clickAt（按 elementId 操作不需要坐标），结果更短"},
+          "includeShortcuts":{"type":"boolean","description":"配合 entityId 或 titleContains 返回对应控件的快捷键和菜单访问键"}
         },"additionalProperties":false}
         """);
 
     public async Task<ToolResult> InvokeAsync(string argumentsJson, CancellationToken ct = default)
     {
         var filter = DesktopObserveFilter.Parse(argumentsJson);
+        var includeShortcuts = filter.IncludeShortcuts && !filter.IsEmpty;
+        var selector = filter.WalkSelector(automation.RecentWindowId);
 
         // The filter decides which windows are *read*, not which are shown afterwards: reading every window's
         // control tree is the expensive part (seconds for a nine-window desktop), and a result that is then
@@ -83,8 +86,10 @@ public sealed class DesktopObserveTool(DesktopAutomation automation, DesktopTool
         try
         {
             observation = filter.WholeDesktop
+                && !includeShortcuts
                 ? automation.Observe()
-                : automation.Observe(walkWindow: filter.WalkSelector(automation.RecentWindowId));
+                : automation.Observe(walkWindow: window => policy.Allows(window.Title) && selector(window),
+                    includeShortcuts: includeShortcuts);
         }
         catch (Exception error)
         {
@@ -99,7 +104,7 @@ public sealed class DesktopObserveTool(DesktopAutomation automation, DesktopTool
 
         try
         {
-            domElements = await automation.AddDomElementsAsync(filter.EntityId, ct, observation.WalkedWindows).ConfigureAwait(false);
+            domElements = await automation.AddDomElementsAsync(filter.EntityId, ct, observation.WalkedWindows, includeShortcuts).ConfigureAwait(false);
         }
         catch (Exception error) when (error is not OperationCanceledException)
         {
@@ -167,6 +172,7 @@ public sealed class DesktopObserveTool(DesktopAutomation automation, DesktopTool
                         elementId = element.ElementId,
                         name = element.Name,
                         role = element.Role,
+                        shortcuts = includeShortcuts ? element.Shortcuts : null,
                         // Null for a password field by construction; said out loud so the model knows the
                         // empty value is a refusal to report, not an empty field.
                         value = Clip(element.Value),
@@ -288,7 +294,8 @@ public sealed class DesktopObserveTool(DesktopAutomation automation, DesktopTool
         IReadOnlyList<string>? Roles = null,
         string? NameContains = null,
         int? Offset = null,
-        bool Compact = false)
+        bool Compact = false,
+        bool IncludeShortcuts = false)
     {
         /// <summary>How many matching controls to skip per window: the cursor for reading a long list in pages.</summary>
         public int Skip => Math.Max(0, Offset ?? 0);
@@ -357,7 +364,8 @@ public sealed class DesktopObserveTool(DesktopAutomation automation, DesktopTool
                     arguments?.Roles,
                     arguments?.NameContains,
                     arguments?.Offset,
-                    arguments?.Compact ?? false);
+                    arguments?.Compact ?? false,
+                    arguments?.IncludeShortcuts ?? false);
             }
             catch (JsonException)
             {
@@ -374,7 +382,8 @@ public sealed class DesktopObserveTool(DesktopAutomation automation, DesktopTool
         List<string>? Roles,
         string? NameContains,
         int? Offset,
-        bool? Compact);
+        bool? Compact,
+        bool? IncludeShortcuts);
 }
 
 /// <summary>
@@ -403,6 +412,7 @@ public sealed class DesktopActTool(
         "desktop_act",
         "对 desktop_observe 返回的窗口或控件执行一次动作。kind 取 focus / movePointer / leftClick / rightClick / "
         + "doubleClick / keyPress / typeText / scroll / scrollIntoView / drag。"
+        + "媒体目标使用 kind=Media、mediaAction=Play/Pause/NextTrack 和指定窗口的 entityId（也可指定控制该动作的 elementId）。"
         + "给了 elementId 就按控件操作（leftClick / focus / scrollIntoView 优先走 UI Automation 的 "
         + "Invoke / Select / Toggle / SetFocus / ScrollItem，**不需要该窗口在前台**；控件没有对应 pattern 时才点它的中心点），不必再给坐标；"
         + "否则用 x/y——"
@@ -428,7 +438,8 @@ public sealed class DesktopActTool(
           "elementId":{"type":"string","description":"控件 id，来自 desktop_observe"},
           "target":{"type":"object","properties":{"name":{"type":"string"},"role":{"type":"string"}},"description":"不给 elementId 时，按名字（和可选的类型）找控件；同名不止一个时会拒绝并列出候选，不会猜"},
           "toElementId":{"type":"string","description":"拖拽终点控件 id（与 toX/toY 二选一）"},
-          "kind":{"type":"string","enum":["Focus","MovePointer","LeftClick","RightClick","DoubleClick","KeyPress","TypeText","Scroll","ScrollIntoView","Drag"]},
+          "kind":{"type":"string","enum":["Focus","MovePointer","LeftClick","RightClick","DoubleClick","KeyPress","TypeText","Scroll","ScrollIntoView","Drag","Media"]},
+          "mediaAction":{"type":"string","enum":["Play","Pause","NextTrack"],"description":"目标播放状态或下一首。仅用于 kind=Media"},
           "x":{"type":"integer","description":"屏幕坐标 x"},
           "y":{"type":"integer","description":"屏幕坐标 y"},
           "px":{"type":"integer","description":"desktop_screenshot 结果那张图上的像素 x（需要同时给 mediaId）"},
@@ -446,24 +457,54 @@ public sealed class DesktopActTool(
         },"required":["kind"],"additionalProperties":false}
         """);
 
-    public async Task<ToolResult> InvokeAsync(string argumentsJson, CancellationToken ct = default)
+    public Task<ToolResult> InvokeAsync(string argumentsJson, CancellationToken ct = default)
     {
-        using var mutation = await DesktopMutationLock.AcquireAsync(ct).ConfigureAwait(false);
+        try { return ExecuteAsync(Json.Deserialize<DesktopActArguments>(argumentsJson), null, ct); }
+        catch (JsonException) { return Task.FromResult(DesktopResultContract.Refuse(DesktopResultContract.InvalidArgs, "参数不是合法 JSON")); }
+    }
+
+    public async Task<(DesktopAction? Action, ToolResult Result)> InvokeLocalAsync(
+        DesktopActArguments arguments, CancellationToken ct = default)
+    {
+        DesktopAction? action = null;
+        var result = await ExecuteAsync(arguments with { Feedback = "off" }, value => action = value, ct).ConfigureAwait(false);
+        return (action, result);
+    }
+
+    private async Task<ToolResult> ExecuteAsync(
+        DesktopActArguments? arguments, Action<DesktopAction>? recordAction, CancellationToken ct)
+    {
+        using var mutation = new ReleasableMutation(await DesktopMutationLock.AcquireAsync(ct).ConfigureAwait(false));
         if (isEnabled is not null && !isEnabled())
         {
             return DesktopResultContract.Refuse(DesktopResultContract.PolicyDenied, "桌面能力未启用");
         }
 
 
-        var arguments = Json.Deserialize<DesktopActArguments>(argumentsJson);
         if (arguments is null)
         {
             return DesktopResultContract.Refuse(DesktopResultContract.InvalidArgs, "参数不是合法 JSON");
         }
 
-        if (!Enum.TryParse<ActionKind>(arguments.Kind, ignoreCase: true, out var kind))
+        if (!Enum.TryParse<ActionKind>(arguments.Kind, ignoreCase: true, out var kind) || !Enum.IsDefined(kind))
         {
             return DesktopResultContract.Refuse(DesktopResultContract.InvalidArgs, $"未知动作 '{arguments.Kind}'；可用：{string.Join(", ", Enum.GetNames<ActionKind>())}");
+        }
+
+        var mediaAction = default(MediaAction);
+        if (kind == ActionKind.Media ? !Enum.TryParse(arguments.MediaAction, true, out mediaAction) || !Enum.IsDefined(mediaAction)
+            : arguments.MediaAction is not null)
+        {
+            return DesktopResultContract.Refuse(DesktopResultContract.InvalidArgs, "kind=Media 需要 mediaAction=Play / Pause / NextTrack");
+        }
+
+        if (kind == ActionKind.Media && (arguments.VirtualKey is not null || arguments.Text is not null
+            || arguments.Modifiers is not null || arguments.X is not null || arguments.Y is not null
+            || arguments.Px is not null || arguments.Py is not null || arguments.MediaId is not null || arguments.Offset is not null
+            || arguments.ClickCount is not null || arguments.ScrollDelta is not null || arguments.ToX is not null
+            || arguments.ToY is not null || arguments.ToElementId is not null))
+        {
+            return DesktopResultContract.Refuse(DesktopResultContract.InvalidArgs, "媒体动作需要指定窗口或控件，按键、文本与坐标需使用对应的显式动作");
         }
 
         // What the model decided on, before looking again.
@@ -497,6 +538,12 @@ public sealed class DesktopActTool(
             return DesktopResultContract.Refuse(DesktopResultContract.StaleRef, $"未知控件 '{arguments.ElementId}'：先调用 desktop_observe");
         }
 
+        if (seenElement is not null && arguments.EntityId is { Length: > 0 } namedWindow
+            && !string.Equals(namedWindow, seenElement.WindowId, StringComparison.Ordinal))
+        {
+            return DesktopResultContract.Refuse(DesktopResultContract.InvalidArgs, "elementId 和 entityId 必须属于同一个窗口");
+        }
+
         var point = arguments.X is { } x && arguments.Y is { } y ? (x, y) : ((int X, int Y)?)null;
 
         // A picture pixel, plus the picture it belongs to. The server owns the conversion: reading a position
@@ -506,6 +553,7 @@ public sealed class DesktopActTool(
         var picturePoint = arguments.Px is { } px && arguments.Py is { } py
             ? (X: px, Y: py)
             : ((int X, int Y)?)null;
+        var fromPicture = picturePoint is not null;
         if (picturePoint is not null)
         {
             if (arguments.MediaId is not { Length: > 0 } mediaId)
@@ -556,6 +604,8 @@ public sealed class DesktopActTool(
 
         if (string.IsNullOrWhiteSpace(entityId))
         {
+            if (kind == ActionKind.Media)
+                return DesktopResultContract.Refuse(DesktopResultContract.InvalidArgs, "媒体动作需要 entityId 或 elementId");
             // No window named, but a point is: the point itself says where the click lands, so derive the window
             // from it. Models look at the picture, then click the coordinates they worked out, and refusing that
             // on a technicality turns "operate the app" into a loop of refusals.
@@ -609,9 +659,9 @@ public sealed class DesktopActTool(
         try
         {
             // Nothing to re-read when the controls were carried over: the page's nodes ride along with them.
-            if (!reusedElements)
+            if (!reusedElements || kind == ActionKind.Media && automation.HasPage(fresh.Find(entityId)))
             {
-                await automation.AddDomElementsAsync(entityId, ct).ConfigureAwait(false);
+                await automation.AddDomElementsAsync(entityId, ct, includeShortcuts: kind == ActionKind.Media).ConfigureAwait(false);
             }
         }
         catch (Exception error) when (error is not OperationCanceledException)
@@ -621,6 +671,10 @@ public sealed class DesktopActTool(
         }
 
         var target = fresh.Find(entityId)!;
+        if (!policy.Allows(target.Label))
+        {
+            return DesktopResultContract.Refuse(DesktopResultContract.PermDenied, $"窗口 '{target.Label}' 不在允许列表内");
+        }
 
         // The picture the coordinate comes from is only as fresh as the window's position. A pixel on the
         // picture maps to a screen position through the rectangle the picture was taken at — and when the
@@ -643,7 +697,7 @@ public sealed class DesktopActTool(
         // control: the click goes to the centre the server computed, where the pattern or the verification
         // knows exactly what it is acting on. Beyond the radius the point keeps its own coordinate — snapping
         // to a control the model did not aim at would be a different click.
-        if (point is { } mapped && seenElement is null)
+        if (point is { } mapped && seenElement is null && fromPicture)
         {
             seenElement = SnapToElement(fresh, entityId, mapped);
             snapped = seenElement is not null;
@@ -661,18 +715,17 @@ public sealed class DesktopActTool(
             return DesktopResultContract.Refuse(DesktopResultContract.StaleRef, staleElement);
         }
 
+        var element = seenElement is null ? null : fresh.FindElement(seenElement.ElementId);
+
         // Two controls that report the same name, role and stable key are indistinguishable by id: the id is
         // an index, and the index now names one of two equally plausible controls. Acting would be a coin
         // flip, so the refusal asks for a coordinate or a narrower observation instead.
-        if (seenElement is { Ambiguous: true } ambiguous)
+        if (element is { Ambiguous: true } ambiguous)
         {
-            return new ToolResult(
-                false,
-                $"AMBIGUOUS_TARGET：'{ambiguous.Name}' [{ambiguous.Role}] 在这个窗口里不止一个，控件身份相同，"
+            return DesktopResultContract.Refuse(DesktopResultContract.AmbiguousTarget,
+                $"'{ambiguous.Name}' [{ambiguous.Role}] 在这个窗口里不止一个，控件身份相同，"
                 + "elementId 无法说明是哪一个。改用 x/y 坐标点选，或先用 nameContains / roles / offset 观察后再决定");
         }
-
-        var element = seenElement is null ? null : fresh.FindElement(seenElement.ElementId);
 
         var background = automation.DeliversInBackground(entityId);
 
@@ -734,10 +787,17 @@ public sealed class DesktopActTool(
         // A drag's end named as a control: its centre in the same fresh observation the start came from.
         if (kind == ActionKind.Drag && arguments.ToElementId is { Length: > 0 } toId)
         {
-            if (fresh.FindElement(toId) is not { } destination)
+            if (before.FindElement(toId) is not { } seenDestination || seenDestination.WindowId != entityId)
             {
                 return DesktopResultContract.Refuse(DesktopResultContract.StaleRef, $"未知的终点控件 '{toId}'：先 desktop_observe");
             }
+
+            var destination = Reresolve(seenDestination, fresh);
+            if (RevalidateElement(destination, fresh) is { } staleDestination)
+                return DesktopResultContract.Refuse(DesktopResultContract.StaleRef, staleDestination);
+            destination = fresh.FindElement(destination.ElementId)!;
+            if (destination.Ambiguous || destination.IsOffscreen)
+                return DesktopResultContract.Refuse(DesktopResultContract.AmbiguousTarget, "无法确认拖拽终点控件的落点");
 
             arguments = arguments with { ToX = destination.Centre.X, ToY = destination.Centre.Y };
         }
@@ -764,7 +824,7 @@ public sealed class DesktopActTool(
         // would either refuse it for the wrong reason or, worse, pass once the window is tall enough. Scrolling
         // it into view is the action that means "make this reachable", and the control reports the distance.
         if (element is { IsOffscreen: true }
-            && kind is not (ActionKind.ScrollIntoView or ActionKind.Focus))
+            && kind is not (ActionKind.ScrollIntoView or ActionKind.Focus or ActionKind.Media))
         {
             return new ToolResult(
                 false,
@@ -795,7 +855,10 @@ public sealed class DesktopActTool(
         DesktopMutationLock.ThrowIfCancelledOrUnauthorized(ct);
 
         var actWatch = System.Diagnostics.Stopwatch.StartNew();
-        var action = await automation.ActAsync(entityId, kind, parameters, ct).ConfigureAwait(false);
+        var action = kind == ActionKind.Media
+            ? await automation.ActOnMediaAsync(target, fresh.ObsId, mediaAction, element, policy, mutation.ApproveAsync, ct).ConfigureAwait(false)
+            : await automation.ActAsync(entityId, kind, parameters, ct, fresh.ObsId, policy).ConfigureAwait(false);
+        recordAction?.Invoke(action);
         actWatch.Stop();
 
         var described = Describe(action, kind, target, element)
@@ -806,7 +869,7 @@ public sealed class DesktopActTool(
         // construction. Degradation is deliberately silent — the text result already stands on its own, and
         // a failed save costing the model one desktop_screenshot call must not cost it the action.
         DesktopScreenshotTool.PostActionPicture? post = null;
-        if (WantsPicture(kind, arguments.Feedback, supportsImages, action.GuardPassed, action.PostVerify?.Decision))
+        if (!action.AlreadySatisfied && WantsPicture(kind, arguments.Feedback, supportsImages, action.GuardPassed, action.PostVerify?.Decision))
         {
             var postElements = fresh.Elements
                 .Where(candidate => string.Equals(candidate.WindowId, entityId, StringComparison.Ordinal))
@@ -820,11 +883,13 @@ public sealed class DesktopActTool(
 
         var contract = DesktopResultContract.Classify(action);
         var header = DesktopResultContract.Header(contract.Code, contract.Delivery, contract.Retry);
+        var success = action.GuardPassed && (kind != ActionKind.Media
+            || action.AlreadySatisfied || contract.Delivery == DesktopResultContract.DeliveredVerified);
 
         if (post is null)
         {
             return new ToolResult(
-                action.GuardPassed,
+                success,
                 header + "\n" + (drift is null ? described : $"{described} · {drift}"));
         }
 
@@ -834,11 +899,30 @@ public sealed class DesktopActTool(
             + "px/py 可直接对它用）"
             + (post.Marks.Count > 0
                 ? $"，图上叠标记 {post.Marks.Count} 个"
-                : "，图上无标记（该窗口无可寻址控件），坐标沿网格读");
+                : "，图上无标记（该窗口无可寻址控件），坐标沿网格读") + post.Source;
         return new ToolResult(
-            action.GuardPassed,
+            success,
             header + "\n" + (drift is null ? withPicture : $"{withPicture} · {drift}"),
             new[] { post.DataUri });
+    }
+
+    internal sealed class ReleasableMutation(IDisposable initial) : IDisposable
+    {
+        private IDisposable? _lease = initial;
+
+        public async Task<bool> ApproveAsync(string arguments, CancellationToken ct)
+        {
+            Dispose();
+            if (!await ToolExecutionAuthorization.ApproveResolvedAsync(arguments, ct).ConfigureAwait(false)) return false;
+            _lease = await DesktopMutationLock.AcquireAsync(ct).ConfigureAwait(false);
+            return true;
+        }
+
+        public void Dispose()
+        {
+            _lease?.Dispose();
+            _lease = null;
+        }
     }
 
     /// <summary>
@@ -1306,6 +1390,13 @@ public sealed class DesktopActTool(
             return $"未注入：{action.GuardReason} · 目标 {who}";
         }
 
+        if (kind == ActionKind.Media)
+        {
+            return action.AlreadySatisfied
+                ? $"{action.ParamsJson} · 目标已满足 · {who}"
+                : $"{action.ParamsJson} · 通道 {action.Method} · {action.Injection?.Detail} · {action.PostVerify?.Reason} · 目标 {who}";
+        }
+
         var viaPattern = action.Injection?.Detail.StartsWith("uia.", StringComparison.Ordinal) == true;
 
         // The page's debug protocol and the no-activate restore are neither a pattern call nor injected input,
@@ -1334,7 +1425,7 @@ public sealed class DesktopActTool(
             _ => "校验：未执行",
         };
 
-        return $"{kind} · {injected}{raised} · {verified} · 目标 {who}";
+        return $"{kind} · {action.Method} · {injected}{raised} · {verified} · 目标 {who}";
     }
 
     /// <summary>What the model asked for.</summary>
@@ -1361,7 +1452,8 @@ public sealed class DesktopActTool(
         string? MediaId = null,
         string? Feedback = null,
         string? ToElementId = null,
-        ElementTarget? Target = null);
+        ElementTarget? Target = null,
+        string? MediaAction = null);
 
     /// <summary>A control named by what it is called rather than by an id, for a model that remembers a button's name better than its number.</summary>
     public sealed record ElementTarget(string? Name, string? Role);

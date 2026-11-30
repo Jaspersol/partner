@@ -28,24 +28,29 @@ public sealed record GovernanceDecision(ToolDecision Decision, string Reason)
 /// <summary>Flows a call's authorization to the point where its side effect is serialized.</summary>
 public static class ToolExecutionAuthorization
 {
-    private static readonly AsyncLocal<Func<bool>?> Current = new();
+    private sealed record Authorization(Func<bool>? Check, Func<string, CancellationToken, Task<bool>>? ApproveResolved);
+    private static readonly AsyncLocal<Authorization?> Current = new();
 
-    public static IDisposable Enter(Func<bool>? isStillAuthorized)
+    public static IDisposable Enter(Func<bool>? isStillAuthorized,
+        Func<string, CancellationToken, Task<bool>>? approveResolved = null)
     {
         var previous = Current.Value;
-        Current.Value = isStillAuthorized;
+        Current.Value = new Authorization(isStillAuthorized, approveResolved);
         return new Scope(previous);
     }
 
     public static void ThrowIfChanged()
     {
-        if (Current.Value is { } check && !check())
+        if (Current.Value?.Check is { } check && !check())
         {
             throw new InvalidOperationException("设置已变化，原审批不再有效；动作未执行，请重新发起");
         }
     }
 
-    private sealed class Scope(Func<bool>? previous) : IDisposable
+    public static Task<bool> ApproveResolvedAsync(string argumentsJson, CancellationToken ct) =>
+        Current.Value?.ApproveResolved?.Invoke(argumentsJson, ct) ?? Task.FromResult(true);
+
+    private sealed class Scope(Authorization? previous) : IDisposable
     {
         public void Dispose() => Current.Value = previous;
     }
@@ -61,6 +66,8 @@ public interface IToolGovernance
     /// <param name="toolName">The tool name the model requested.</param>
     /// <param name="argumentsJson">The raw argument JSON from the model.</param>
     GovernanceDecision Decide(string toolName, string argumentsJson);
+
+    GovernanceDecision DecideResolved(string toolName, string argumentsJson) => Decide(toolName, argumentsJson);
 }
 
 /// <summary>

@@ -1,9 +1,17 @@
 using System.Runtime.InteropServices;
+using Partner.Desktop.Input;
 using Partner.Desktop.Interop;
 using Partner.Desktop.Perception;
 using Partner.Desktop.Windows;
 
 namespace Partner.Desktop.Capture;
+
+public enum CaptureScope { Window, Page, ScreenRegion, Desktop }
+
+public readonly record struct WindowCaptureOptions(bool AllowVisibleScreen, Func<bool>? VisibleScreenStillAllowed = null)
+{
+    internal bool CanReadVisibleScreen => AllowVisibleScreen && VisibleScreenStillAllowed?.Invoke() != false;
+}
 
 /// <summary>A captured frame in BGRA32 (top-down rows).</summary>
 public sealed record CaptureResult
@@ -18,6 +26,8 @@ public sealed record CaptureResult
 
     /// <summary>Which backend produced the pixels (audit / manifest evidence).</summary>
     public required string Method { get; init; }
+
+    public CaptureScope Scope { get; init; } = CaptureScope.Window;
 
     /// <summary>
     /// Where the frame's top-left pixel sits on the screen. A window capture measures the window's bounds as it
@@ -44,31 +54,66 @@ public interface IScreenCapture
 {
     Task<CaptureResult> CaptureWindowAsync(nint handle, CancellationToken ct = default);
 
+    Task<CaptureResult> CaptureWindowAsync(nint handle, WindowCaptureOptions options, CancellationToken ct = default) =>
+        CaptureWindowAsync(handle, ct);
+
     Task<CaptureResult> CaptureScreenRegionAsync(int x, int y, int width, int height, CancellationToken ct = default);
 }
 
 /// <summary>
-/// GDI capture: <c>PrintWindow(PW_RENDERFULLCONTENT)</c> first (works for occluded windows and is the only
-/// way to capture a window that is not on top), then a screen-DC <c>BitBlt</c> fallback for the window's
-/// visible region. See <see cref="NativeMethods"/> for why WGC is not used.
+/// Window rendering and window DC capture, with visible screen pixels available only as an explicit fallback.
 /// </summary>
 public sealed class GdiScreenCapture : IScreenCapture
 {
-    public Task<CaptureResult> CaptureWindowAsync(nint handle, CancellationToken ct = default)
-    {
-        if (handle == 0)
-        {
-            return Task.FromResult(CaptureResult.Failed("gdi", "no window handle"));
-        }
+    private static readonly SemaphoreSlim Slots = new(2, 2);
+    internal static readonly TimeSpan Budget = TimeSpan.FromSeconds(3);
 
-        return Task.Run(() => CaptureWindow(handle), ct);
-    }
+    public Task<CaptureResult> CaptureWindowAsync(nint handle, CancellationToken ct = default) =>
+        CaptureWindowAsync(handle, default(WindowCaptureOptions), ct);
+
+    public Task<CaptureResult> CaptureWindowAsync(nint handle, WindowCaptureOptions options, CancellationToken ct = default) =>
+        WithBudgetAsync(async token =>
+        {
+            var identity = WindowEnumerator.IdentityOf(handle);
+            var frame = CaptureWindow(handle, options);
+            if (identity != WindowEnumerator.IdentityOf(handle))
+                return CaptureResult.Failed("capture.stale", "window moved or closed during capture");
+            if (!CanFallback(frame)) return frame;
+            return await FinishWindowAsync(handle, frame, options, token).ConfigureAwait(false);
+        }, ct);
 
     public Task<CaptureResult> CaptureScreenRegionAsync(int x, int y, int width, int height, CancellationToken ct = default) =>
-        Task.Run(() => CaptureRegion(x, y, width, height), ct);
+        WithBudgetAsync(_ => Task.FromResult(CaptureRegion(x, y, width, height)), ct);
 
-    private static CaptureResult CaptureWindow(nint handle)
+    internal static async Task<CaptureResult> WithBudgetAsync(
+        Func<CancellationToken, Task<CaptureResult>> capture, CancellationToken ct, TimeSpan? timeLimit = null)
     {
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        budget.CancelAfter(timeLimit ?? Budget);
+        try
+        {
+            await Slots.WaitAsync(budget.Token).ConfigureAwait(false);
+            var token = budget.Token;
+            var work = Task.Run(async () =>
+            {
+                try { return await capture(token).ConfigureAwait(false); }
+                finally { Slots.Release(); }
+            });
+            // A native call can fail after the caller's wait timed out. Observe the fault once it finishes.
+            _ = work.ContinueWith(task => _ = task.Exception, CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            return await work.WaitAsync(token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return CaptureResult.Failed("capture.timeout", "capture exceeded its time budget");
+        }
+    }
+
+    internal static CaptureResult CaptureWindow(nint handle, WindowCaptureOptions options)
+    {
+        if (Unavailable(handle) is { } unavailable) return unavailable;
+
         var probe = WindowProbe.Check(handle);
         if (!probe.Ok)
         {
@@ -102,30 +147,126 @@ public sealed class GdiScreenCapture : IScreenCapture
         // grid and marks must be drawn in the rectangle the window occupies now, not the observed one.
         var screenRect = new PixelRect(bounds.Left, bounds.Top, bounds.Width, bounds.Height);
 
-        CaptureResult frame;
-        if (printed.Ok)
+        var frame = Align(printed);
+        if (options.CanReadVisibleScreen && (!frame.Ok || IsUniform(frame)))
         {
-            frame = Crop(printed, bounds.Left - outer.Left, bounds.Top - outer.Top, bounds.Width, bounds.Height)
-                with
-            { ScreenRect = screenRect };
-        }
-        else
-        {
-            // Fallback: copy the window's on-screen region (fails for fully occluded windows). Already aligned —
-            // the region *is* the visible frame.
-            frame = CaptureRegion(bounds.Left, bounds.Top, bounds.Width, bounds.Height) with { ScreenRect = screenRect };
+            // Window DCs can depend on what is visible. Check (including owned popups) on both sides.
+            if (IsVisible(handle, screenRect))
+            {
+                var dc = NativeMethods.GetWindowDC(handle);
+                if (dc != 0)
+                {
+                    try
+                    {
+                        var copied = Align(RenderToBuffer(outer.Width, outer.Height,
+                            (hdc, _) => NativeMethods.BitBlt(hdc, 0, 0, outer.Width, outer.Height, dc, 0, 0, NativeMethods.Srccopy),
+                            "gdi.window-dc"));
+                        if (copied.Ok && options.CanReadVisibleScreen && IsVisible(handle, screenRect)
+                            && (!frame.Ok || !IsUniform(copied))) frame = copied;
+                    }
+                    finally { NativeMethods.ReleaseDC(handle, dc); }
+                }
+            }
         }
 
         var after = WindowEnumerator.IdentityOf(handle);
         if (before != after)
         {
             return CaptureResult.Failed(
-                frame.Method,
+                "capture.stale",
                 "窗口在截图期间发生变化（移动、缩放、关闭或被替换）：这张图与窗口位置对不上，已丢弃");
         }
 
+        if (Unavailable(handle) is { } nowUnavailable) return nowUnavailable;
+
         return frame;
+
+        CaptureResult Align(CaptureResult result) => result.Ok
+            ? Crop(result, bounds.Left - outer.Left, bounds.Top - outer.Top, bounds.Width, bounds.Height)
+                with { ScreenRect = screenRect }
+            : result;
     }
+
+    internal static CaptureResult? Unavailable(nint handle) =>
+        handle == 0 || !NativeMethods.IsWindow(handle) || NativeMethods.IsIconic(handle)
+            ? CaptureResult.Failed("capture.unavailable", "window is gone or minimized")
+            : NativeMethods.GetWindowDisplayAffinity(handle, out var affinity) && affinity != 0
+                ? CaptureResult.Failed("capture.unavailable", "window content is protected")
+                : null;
+
+    internal static bool CanFallback(CaptureResult frame) => frame.Ok ? IsUniform(frame) :
+        frame.Method is not ("capture.unavailable" or "capture.stale" or "gdi.probe");
+
+    internal static async Task<CaptureResult> FinishWindowAsync(
+        nint handle, CaptureResult frame, WindowCaptureOptions options, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (Unavailable(handle) is { } unavailable) return unavailable;
+        if (WindowEnumerator.IdentityOf(handle) is not { } identity || frame.ScreenRect is { } rect
+            && rect != new PixelRect(identity.X, identity.Y, identity.Width, identity.Height))
+            return CaptureResult.Failed("capture.stale", "window moved or closed during capture");
+
+        var graphics = await GraphicsCapture.TryCaptureAsync(handle, identity, ct).ConfigureAwait(false);
+        if (identity != WindowEnumerator.IdentityOf(handle))
+            return CaptureResult.Failed("capture.stale", "window moved or closed during capture");
+        if (Unavailable(handle) is { } nowUnavailable) return nowUnavailable;
+        if (graphics is { Ok: true } && (!frame.Ok || !IsUniform(graphics))) return graphics;
+        if (frame.Ok || !options.CanReadVisibleScreen) return frame;
+
+        ct.ThrowIfCancellationRequested();
+        var bounds = new PixelRect(identity.X, identity.Y, identity.Width, identity.Height);
+        if (!IsVisible(handle, bounds) || !options.CanReadVisibleScreen)
+            return CaptureResult.Failed("capture.unavailable", "target is not fully visible on screen");
+        var visible = CaptureRegion(bounds.X, bounds.Y, bounds.Width, bounds.Height);
+        return identity == WindowEnumerator.IdentityOf(handle) && IsVisible(handle, bounds) && Unavailable(handle) is null
+            && options.CanReadVisibleScreen
+            ? visible with { Scope = CaptureScope.Window }
+            : CaptureResult.Failed("capture.stale", "target visibility changed during capture");
+    }
+
+    internal static bool IsVisible(nint handle, PixelRect rect)
+    {
+        if (rect.IsEmpty || NativeMethods.IsIconic(handle) || !NativeMethods.IsWindowVisible(handle)) return false;
+        var desktop = VirtualDesktop.Current();
+        if (!desktop.Contains(rect.X, rect.Y) || !desktop.Contains(rect.X + rect.Width - 1, rect.Y + rect.Height - 1))
+            return false;
+
+        var reachedTarget = false;
+        var enumerated = NativeMethods.EnumWindows((candidate, _) =>
+        {
+            if (candidate == handle)
+            {
+                reachedTarget = true;
+                return false;
+            }
+            if (!NativeMethods.IsWindowVisible(candidate) || NativeMethods.IsIconic(candidate)
+                || WindowEnumerator.IsCloaked(candidate)) return true;
+            var bounds = WindowEnumerator.GetBounds(candidate);
+            return rect.Intersect(new PixelRect(bounds.Left, bounds.Top, bounds.Width, bounds.Height)).IsEmpty;
+        }, 0);
+        return !enumerated && reachedTarget && !WindowEnumerator.IsCloaked(handle) && IsOnMonitor(rect)
+            && HitTest.At(rect.X, rect.Y).Handle == handle
+            && HitTest.At(rect.X + rect.Width - 1, rect.Y + rect.Height - 1).Handle == handle;
+    }
+
+    private static bool IsOnMonitor(PixelRect rect)
+    {
+        // For a visible-screen fallback, require one display to contain the whole rectangle. The virtual
+        // desktop's bounding box can contain gaps when monitors are arranged at different heights.
+        var covered = false;
+        NativeMethods.EnumDisplayMonitors(0, 0, (nint _, nint _, in NativeMethods.Rect bounds, nint _) =>
+        {
+            if (rect.X < bounds.Left || rect.Y < bounds.Top || rect.X + rect.Width > bounds.Right
+                || rect.Y + rect.Height > bounds.Bottom) return true;
+            covered = true;
+            return false;
+        }, 0);
+        return covered;
+    }
+
+    private static bool IsUniform(CaptureResult frame) => frame.Width >= 8 && frame.Height >= 8
+        && CdpAssistedCapture.LooksBlank(frame, new PixelRect(0, 0, frame.Width, frame.Height),
+            new PixelRect(0, 0, frame.Width, frame.Height));
 
     /// <summary>
     /// Cuts the visible frame out of a window-rectangle-sized render, so the picture's origin matches the
@@ -175,7 +316,7 @@ public sealed class GdiScreenCapture : IScreenCapture
                 width,
                 height,
                 (hdc, _) => NativeMethods.BitBlt(hdc, 0, 0, width, height, screenDc, x, y, NativeMethods.Srccopy),
-                "gdi.bitblt");
+                "gdi.bitblt") with { Scope = CaptureScope.ScreenRegion, ScreenRect = new PixelRect(x, y, width, height) };
         }
         finally
         {
@@ -185,6 +326,9 @@ public sealed class GdiScreenCapture : IScreenCapture
 
     private static CaptureResult RenderToBuffer(int width, int height, Func<nint, nint, bool> render, string method)
     {
+        if (width <= 0 || height <= 0 || (long)width * height > 32 * 1024 * 1024)
+            return CaptureResult.Failed(method, "capture dimensions exceed bounds");
+
         var screenDc = NativeMethods.GetDC(0);
         if (screenDc == 0)
         {
@@ -210,6 +354,7 @@ public sealed class GdiScreenCapture : IScreenCapture
             }
 
             previous = NativeMethods.SelectObject(memoryDc, bitmap);
+            if (previous == 0 || previous == -1) return CaptureResult.Failed(method, "SelectObject failed");
             if (!render(memoryDc, bitmap))
             {
                 return CaptureResult.Failed(method, "render call returned false");
@@ -233,10 +378,12 @@ public sealed class GdiScreenCapture : IScreenCapture
                 },
             };
 
+            NativeMethods.SelectObject(memoryDc, previous);
+            previous = 0;
             var scanned = NativeMethods.GetDIBits(
                 memoryDc, bitmap, 0, (uint)height, buffer, ref info, NativeMethods.DibRgbColors);
 
-            if (scanned == 0)
+            if (scanned != height)
             {
                 return CaptureResult.Failed(method, "GetDIBits failed");
             }
@@ -252,7 +399,7 @@ public sealed class GdiScreenCapture : IScreenCapture
         }
         finally
         {
-            if (previous != 0 && memoryDc != 0)
+            if (previous != 0 && previous != -1 && memoryDc != 0)
             {
                 NativeMethods.SelectObject(memoryDc, previous);
             }

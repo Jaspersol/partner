@@ -3,6 +3,8 @@ using System.Net.Http;
 using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
+using Partner.Desktop.Input;
+using Partner.Desktop.Tools;
 
 namespace Partner.Desktop.Perception;
 
@@ -33,7 +35,10 @@ public sealed record CdpElementRecord(
     double Height,
     string? Value = null,
     bool Offscreen = false,
-    bool Secret = false);
+    bool Secret = false)
+{
+    public string? AriaKeyShortcuts { get; init; }
+}
 
 /// <summary>
 /// The DOM of a page, as a set of controls the same shape as the ones UI Automation returns.
@@ -59,6 +64,8 @@ public sealed class CdpDomSource
     internal const string ReadScript = """
         (() => {
           const attr = 'data-partner-cdp';
+          const shortcuts = %SHORTCUTS%;
+          const state = window[Symbol.for('partner.cdp.elements')] ??= { id: %DOCUMENT_ID%, next: 0, markers: new WeakMap() };
           const selector = [
             'a[href]', 'button', 'input:not([type=hidden])', 'select', 'textarea', 'summary',
             '[contenteditable="true"]', '[role]', '[tabindex]:not([tabindex="-1"])'
@@ -68,11 +75,12 @@ public sealed class CdpDomSource
           // frame, each with the offset that turns its own coordinates into the top viewport's. A cross-origin
           // frame refuses to be read from here and is skipped, which is all a script can honestly do about it.
           const contexts = [];
+          let truncated = false;
           const visit = (root, win, ox, oy, depth) => {
-            if (depth > 5 || contexts.length >= 60) return;
+            if (depth > 5 || contexts.length >= 60) { truncated = true; return; }
             contexts.push({ root, win, ox, oy });
             let all;
-            try { all = root.querySelectorAll('*'); } catch (e) { return; }
+            try { all = root.querySelectorAll('*'); } catch (e) { truncated = true; return; }
             for (const el of all) {
               if (el.shadowRoot) visit(el.shadowRoot, win, ox, oy, depth + 1);
               if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') {
@@ -92,8 +100,8 @@ public sealed class CdpDomSource
           };
           visit(document, window, 0, 0, 0);
 
-          // Stamps from an earlier read are removed first: markers are numbered from zero each time, and a stale
-          // one left on an element that is no longer reported would answer a lookup for the new element's number.
+          // Only controls still included in the observation keep their stamp. A new document or replacement
+          // node receives a different marker even when it has the same role and name.
           for (const c of contexts) {
             try { for (const old of c.root.querySelectorAll('[' + attr + ']')) old.removeAttribute(attr); } catch (e) {}
           }
@@ -152,7 +160,7 @@ public sealed class CdpDomSource
           const seen = new Set();
           for (const c of contexts) {
             let list;
-            try { list = c.root.querySelectorAll(selector); } catch (e) { continue; }
+            try { list = c.root.querySelectorAll(selector); } catch (e) { truncated = true; continue; }
             for (const el of list) {
               if (seen.has(el)) continue;
               if (!worth(el, c.win)) continue;
@@ -160,14 +168,19 @@ public sealed class CdpDomSource
               if (rect.width < 2 || rect.height < 2) continue;
 
               // Stamped before it is reported, so the id in the answer and the node clicked later are one node.
-              el.setAttribute(attr, String(found.length));
+              let marker = state.markers.get(el);
+              if (!marker) {
+                marker = state.id + '-' + state.next++;
+                state.markers.set(el, marker);
+              }
+              el.setAttribute(attr, marker);
               seen.add(el);
 
               const left = c.ox + rect.left;
               const top = c.oy + rect.top;
               const secret = isSecret(el);
               found.push({
-                marker: String(found.length),
+                marker,
                 name: nameOf(el, secret),
                 role: roleOf(el),
                 x: left + window.scrollX,
@@ -176,6 +189,7 @@ public sealed class CdpDomSource
                 height: rect.height,
                 value: !secret && typeof el.value === 'string' ? el.value.slice(0, 200) : null,
                 secret,
+                shortcuts: shortcuts ? (el.getAttribute('aria-keyshortcuts') || '').slice(0, 120) : null,
                 offscreen: top + rect.height < 0 || left + rect.width < 0
                   || top > window.innerHeight || left > window.innerWidth
               });
@@ -186,47 +200,44 @@ public sealed class CdpDomSource
             devicePixelRatio: window.devicePixelRatio || 1,
             title: document.title || '',
             url: location.href,
+            documentId: state.id,
+            truncated,
             elements: found
           };
         })()
         """;
 
-    /// <summary>
-    /// Presses the element a marker names, through the page's own DOM. <c>click()</c> rather than a synthetic
-    /// mouse event at coordinates: it reaches the element itself, so occlusion, movement since the observation
-    /// and pointer position are irrelevant. A page that re-rendered has dropped the marker, which is reported
-    /// rather than guessed at.
-    /// </summary>
+    // Use the same bounded roots as the observation. Verify object identity as well as the stamp because
+    // DOM cloning can copy attributes onto a different control.
+    private const string FindMarkedElement = """
+        const state = window[Symbol.for('partner.cdp.elements')];
+        const selector = '[data-partner-cdp="' + marker + '"]';
+        let visited = 0;
+        const find = (root, depth) => {
+          if (depth > 5 || visited >= 60 || !state) return null;
+          visited++;
+          for (const hit of root.querySelectorAll(selector)) {
+            if (state.markers.get(hit) === marker) return hit;
+          }
+          for (const el of root.querySelectorAll('*')) {
+            if (el.shadowRoot) {
+              const hit = find(el.shadowRoot, depth + 1);
+              if (hit) return hit;
+            }
+            if ((el.tagName === 'IFRAME' || el.tagName === 'FRAME') && el.contentDocument?.documentElement) {
+              const hit = find(el.contentDocument, depth + 1);
+              if (hit) return hit;
+            }
+          }
+          return null;
+        };
+        """;
+
+    /// <summary>Clicks or focuses the exact element stamped by the observation.</summary>
     internal const string ActScript = """
         (() => {
-          const attr = 'data-partner-cdp';
           const marker = '%MARKER%';
-
-          // The marker may sit in a shadow root or a same-origin frame, where document.querySelector cannot see.
-          const find = (root, depth) => {
-            if (depth > 5) return null;
-            let hit = null;
-            try { hit = root.querySelector('[' + attr + '="' + marker + '"]'); } catch (e) {}
-            if (hit) return hit;
-            let all;
-            try { all = root.querySelectorAll('*'); } catch (e) { return null; }
-            for (const el of all) {
-              if (el.shadowRoot) {
-                hit = find(el.shadowRoot, depth + 1);
-                if (hit) return hit;
-              }
-              if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') {
-                let doc = null;
-                try { doc = el.contentDocument; } catch (e) { doc = null; }
-                if (doc) {
-                  hit = find(doc, depth + 1);
-                  if (hit) return hit;
-                }
-              }
-            }
-            return null;
-          };
-
+        """ + "\n" + FindMarkedElement + "\n" + """
           const el = find(document, 0);
           if (!el) return { ok: false, detail: '这个元素已经不在页面上了（重新 desktop_observe）' };
           if (el.disabled || el.getAttribute('aria-disabled') === 'true') {
@@ -234,10 +245,126 @@ public sealed class CdpDomSource
           }
           el.scrollIntoView({ block: 'center', inline: 'center' });
           if (typeof el.focus === 'function') el.focus();
+          if (%FOCUS_ONLY%) {
+            return el.matches(':focus') ? { ok: true, detail: '页面控件已获得焦点' }
+              : { ok: false, detail: '页面控件未获得焦点' };
+          }
           el.click();
           return { ok: true, detail: '已通过页面 DOM 直接点击（不需要坐标，也不需要控件在前台）' };
         })()
         """;
+
+    // Resolve the document, binding and focus in the same page evaluation that dispatches the events.
+    // Script-created events stay inside this document and do not invoke the browser's shortcut handling.
+    private const string MediaShortcutScript = """
+        (() => {
+          const request = %REQUEST%;
+          const marker = request.marker;
+        """ + "\n" + FindMarkedElement + "\n" + """
+          if (!state || state.id !== request.documentId) return { status: 'stale' };
+          const el = find(document, 0);
+          if (!el) return { status: 'stale' };
+          if (el.ownerDocument !== document) return { status: 'unavailable' };
+          const name = (el.getAttribute('aria-label') || el.getAttribute('title') || el.getAttribute('placeholder')
+              || el.labels?.[0]?.innerText || (el.innerText || '').trim() || (el.value || '').trim() || '')
+              .replace(/\s+/g, ' ').slice(0, 120);
+          if (name !== request.name || el.matches('input[type="password"]')) return { status: 'stale' };
+          if (el.getAttribute('aria-keyshortcuts')?.trim() !== request.binding) return { status: 'binding-changed' };
+          if (el.disabled || !el.getClientRects().length || getComputedStyle(el).visibility !== 'visible'
+              || el.getAttribute('aria-disabled') === 'true' || el.closest('[inert]')) return { status: 'unavailable' };
+          let focus = document.activeElement;
+          while (focus?.shadowRoot?.activeElement) focus = focus.shadowRoot.activeElement;
+          if (!focus || focus.isContentEditable
+              || focus.closest('input,textarea,select,[role="textbox"],[role="searchbox"],[role="combobox"]')
+              || (focus !== el && focus !== document.body && focus !== document.documentElement)) return { status: 'unavailable' };
+          const eventTarget = focus === el ? el : document.body;
+          eventTarget.dispatchEvent(new KeyboardEvent('keydown', request.event));
+          if (eventTarget.isConnected) eventTarget.dispatchEvent(new KeyboardEvent('keyup', request.event));
+          return { status: 'posted' };
+        })()
+        """;
+
+    internal async Task<UiaInvocation?> PressMediaShortcutAsync(int port, string title, string documentId,
+        string marker, string name, string binding, MediaShortcut chord, CancellationToken ct)
+    {
+        if (CdpInput.KeyOf(chord.Key, chord.Modifiers.Contains(InputInjector.VirtualShift)) is not { } key
+            || marker.Length > 55 || marker.Any(c => !char.IsAsciiLetterOrDigit(c) && c != '-')) return null;
+        var connection = await ConnectionAsync(port, title, ct).ConfigureAwait(false);
+        if (connection is null) return null;
+
+        var request = JsonSerializer.Serialize(new
+        {
+            documentId, marker, name, binding,
+            @event = new
+            {
+                key = key.Key, code = key.Code, bubbles = true, cancelable = true, composed = true,
+                ctrlKey = chord.Modifiers.Contains(InputInjector.VirtualControl),
+                shiftKey = chord.Modifiers.Contains(InputInjector.VirtualShift),
+                altKey = chord.Modifiers.Contains(InputInjector.VirtualMenu),
+            },
+        });
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(EvaluateTimeout);
+        var attempted = false;
+        try
+        {
+            var reply = await connection.EvaluateAsync(MediaShortcutScript.Replace("%REQUEST%", request, StringComparison.Ordinal),
+                timeout.Token, () =>
+                {
+                    DesktopMutationLock.ThrowIfCancelledOrUnauthorized(ct);
+                    attempted = true;
+                }).ConfigureAwait(false);
+            if (reply is not null)
+            {
+                using var parsed = JsonDocument.Parse(reply);
+                switch (parsed.RootElement.GetProperty("status").GetString())
+                {
+                    case "posted": return new UiaInvocation(true, "cdp.shortcut", "已向目标页面发送快捷键事件");
+                    case "unavailable": return null;
+                    case "binding-changed": return new UiaInvocation(false, "cdp.shortcut.binding", "网页快捷键绑定已变化") { Evidence = DeliveryEvidence.NotDelivered };
+                    case "stale": return new UiaInvocation(false, "cdp.stale", "页面或控件已变化") { Evidence = DeliveryEvidence.NotDelivered };
+                }
+            }
+        }
+        catch (Exception error) when ((!ct.IsCancellationRequested && error is OperationCanceledException)
+            || error is JsonException or KeyNotFoundException) { }
+        return attempted ? new UiaInvocation(false, "cdp.shortcut", "页面未确认快捷键投递结果") : null;
+    }
+
+    private const string MediaStateScript = """
+        (() => {
+          const media = [...document.querySelectorAll('audio,video')].filter(el => el.currentSrc && !el.ended);
+          if (media.length !== 1) return null;
+          const el = media[0];
+          const metadata = navigator.mediaSession?.metadata;
+          return {
+            paused: el.paused,
+            track: [el.currentSrc, metadata?.title || '', metadata?.artist || '', metadata?.album || ''].join('\n'),
+            origin: location.origin,
+            documentId: window[Symbol.for('partner.cdp.elements')]?.id || ''
+          };
+        })()
+        """;
+
+    internal async Task<(MediaState State, string Origin, string DocumentId)?> MediaStateAsync(int port, string title, CancellationToken ct)
+    {
+        var result = await SendAsync(port, title, MediaStateScript, ct).ConfigureAwait(false);
+        if (result is null) return null;
+        try
+        {
+            using var json = JsonDocument.Parse(result);
+            if (json.RootElement.ValueKind != JsonValueKind.Object) return null;
+            var state = json.RootElement;
+            var playback = state.GetProperty("paused").GetBoolean() ? PlaybackState.Paused : PlaybackState.Playing;
+            var track = state.GetProperty("track").GetString() ?? string.Empty;
+            var origin = state.GetProperty("origin").GetString() ?? string.Empty;
+            var documentId = state.GetProperty("documentId").GetString();
+            if (documentId is not { Length: 32 }) return null;
+            return (new MediaState(playback, track is { Length: > 0 and <= 4096 } ? new MediaTrack(track, "", "", 0) : null),
+                origin, documentId);
+        }
+        catch (Exception error) when (error is JsonException or InvalidOperationException or KeyNotFoundException) { return null; }
+    }
 
     /// <summary>
     /// Viewport coordinates to screen coordinates. The page knows where it is inside the window; only the
@@ -293,14 +420,19 @@ public sealed class CdpDomSource
             Name: record.Name,
             Role: role,
             Rect: rect,
-            IdentityDigest: DesktopObservation.ElementIdentity(windowId, record.Name, role),
+            IdentityDigest: DesktopObservation.ElementIdentity(windowId, record.Name, role,
+                record.Marker.Contains('-') ? record.Marker : null),
             Value: record.Secret ? null : record.Value,
             IsOffscreen: record.Offscreen,
-            Secret: record.Secret);
+            Secret: record.Secret) { Shortcuts = ShortcutHints.Create(aria: record.AriaKeyShortcuts) };
     }
 
     /// <summary>What one page reported: its geometry context and its elements.</summary>
-    public sealed record CdpDomSnapshot(double DevicePixelRatio, string Title, string Url, IReadOnlyList<CdpElementRecord> Elements);
+    public sealed record CdpDomSnapshot(double DevicePixelRatio, string Title, string Url, IReadOnlyList<CdpElementRecord> Elements)
+    {
+        internal string? DocumentId { get; init; }
+        internal bool Truncated { get; init; }
+    }
 
     /// <summary>
     /// Runs one expression in the page and returns its value as text. Public because inferring the effect of a
@@ -311,7 +443,7 @@ public sealed class CdpDomSource
 
     /// <summary>Live sockets, one per (port, page) pair. A port serves several tabs, and each target has its own
     /// <c>webSocketDebuggerUrl</c>; keying on the page keeps two windows of one browser on their own tabs.</summary>
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<(int Port, string Url), CdpConnection> _connections = new();
+    private readonly ConcurrentDictionary<(int Port, string Url), Lazy<Task<CdpConnection?>>> _connections = new();
 
     /// <summary>How long one expression may take before the page is written off as not answering.</summary>
     internal static readonly TimeSpan EvaluateTimeout = TimeSpan.FromSeconds(5);
@@ -378,15 +510,12 @@ public sealed class CdpDomSource
     /// Reads one window's page. Null when there is nothing to read: no debug port, no page on it, or a page
     /// that did not answer. Never throws; a browser that is not there is a window the other paths are for.
     /// </summary>
-    public async Task<CdpDomSnapshot?> ReadAsync(int port, string? windowTitle = null, CancellationToken ct = default)
+    public async Task<CdpDomSnapshot?> ReadAsync(int port, string? windowTitle = null, CancellationToken ct = default,
+        bool includeShortcuts = false)
     {
-        var page = await _connect(port, windowTitle).ConfigureAwait(false);
-        if (page is null)
-        {
-            return null;
-        }
-
-        var result = await SendAsync(port, windowTitle, ReadScript, ct).ConfigureAwait(false);
+        var script = ReadScript.Replace("%DOCUMENT_ID%", JsonSerializer.Serialize(Guid.NewGuid().ToString("N")), StringComparison.Ordinal)
+            .Replace("%SHORTCUTS%", includeShortcuts ? "true" : "false", StringComparison.Ordinal);
+        var result = await SendAsync(port, windowTitle, script, ct).ConfigureAwait(false);
         if (result is null)
         {
             return null;
@@ -412,14 +541,21 @@ public sealed class CdpDomSource
                         ? value.GetString()
                         : null,
                     item.TryGetProperty("offscreen", out var offscreen) && offscreen.GetBoolean(),
-                    item.TryGetProperty("secret", out var secret) && secret.GetBoolean()));
+                    item.TryGetProperty("secret", out var secret) && secret.GetBoolean())
+                {
+                    AriaKeyShortcuts = item.TryGetProperty("shortcuts", out var keys) ? keys.GetString() : null,
+                });
             }
 
             return new CdpDomSnapshot(
                 root.TryGetProperty("devicePixelRatio", out var ratio) ? ratio.GetDouble() : 1,
                 root.TryGetProperty("title", out var title) ? title.GetString() ?? string.Empty : string.Empty,
                 root.TryGetProperty("url", out var url) ? url.GetString() ?? string.Empty : string.Empty,
-                elements);
+                elements)
+            {
+                DocumentId = root.TryGetProperty("documentId", out var id) ? id.GetString() : null,
+                Truncated = root.TryGetProperty("truncated", out var truncated) && truncated.GetBoolean(),
+            };
         }
         catch (JsonException)
         {
@@ -431,20 +567,33 @@ public sealed class CdpDomSource
     /// Presses a marked element. Null when the page could not be reached; a refusal when it could not press that
     /// element, reported rather than turned into a click at the coordinates it used to occupy.
     /// </summary>
-    public async Task<UiaInvocation?> ActAsync(int port, string marker, string? windowTitle = null, CancellationToken ct = default)
+    public async Task<UiaInvocation?> ActAsync(int port, string marker, string? windowTitle = null, CancellationToken ct = default,
+        bool focusOnly = false)
     {
-        var page = await _connect(port, windowTitle).ConfigureAwait(false);
-        if (page is null)
+        if (marker.Length > 55 || marker.Any(c => !char.IsAsciiLetterOrDigit(c) && c != '-'))
         {
-            return null;
+            return new UiaInvocation(false, "cdp.stale", "页面控件标记无效") { Evidence = DeliveryEvidence.NotDelivered };
         }
 
-        var result = await SendAsync(port, windowTitle, ActScript.Replace("%MARKER%", marker, StringComparison.Ordinal), ct)
-            .ConfigureAwait(false);
+        var connection = await ConnectionAsync(port, windowTitle, ct).ConfigureAwait(false);
+        if (connection is null) return new UiaInvocation(false, "cdp.stale", "页面已不可用") { Evidence = DeliveryEvidence.NotDelivered };
+
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(EvaluateTimeout);
+        DesktopMutationLock.ThrowIfCancelledOrUnauthorized(ct);
+        string? result;
+        try
+        {
+            var expression = ActScript.Replace("%MARKER%", marker, StringComparison.Ordinal)
+                .Replace("%FOCUS_ONLY%", focusOnly ? "true" : "false", StringComparison.Ordinal);
+            result = await connection.EvaluateAsync(expression, timeout.Token, () => DesktopMutationLock.ThrowIfCancelledOrUnauthorized(ct))
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { result = null; }
 
         if (result is null)
         {
-            return null;
+            return new UiaInvocation(false, "cdp.click", "页面未确认控件调用结果");
         }
 
         try
@@ -455,11 +604,12 @@ public sealed class CdpDomSource
                 ? value.GetString() ?? string.Empty
                 : string.Empty;
 
-            return new UiaInvocation(ok, "cdp.click", detail);
+            return new UiaInvocation(ok, ok ? focusOnly ? "cdp.focus" : "cdp.click" : "cdp.stale", detail)
+                { Evidence = ok ? DeliveryEvidence.Posted : DeliveryEvidence.NotDelivered };
         }
         catch (JsonException)
         {
-            return null;
+            return new UiaInvocation(false, "cdp.click", "页面返回了无法解析的控件调用结果");
         }
     }
 
@@ -511,6 +661,7 @@ public sealed class CdpDomSource
         string okDetail,
         CancellationToken ct)
     {
+        var attempted = false;
         try
         {
             var connection = await ConnectionAsync(port, windowTitle, ct).ConfigureAwait(false);
@@ -522,20 +673,28 @@ public sealed class CdpDomSource
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(InputTimeout);
 
-            var outcome = await connection.RunAsync(commands, timeout.Token).ConfigureAwait(false);
+            DesktopMutationLock.ThrowIfCancelledOrUnauthorized(ct);
+            var outcome = await connection.RunAsync(commands, timeout.Token, () =>
+            {
+                if (!attempted) DesktopMutationLock.ThrowIfCancelledOrUnauthorized(ct);
+                attempted = true;
+            }).ConfigureAwait(false);
 
             return outcome switch
             {
-                null => null,
-                { Length: 0 } => new UiaInvocation(true, method, okDetail),
-                _ => new UiaInvocation(false, method, $"页面调试协议拒绝了命令（{outcome}）"),
+                null => attempted ? new UiaInvocation(false, method, "页面未确认输入投递结果") : null,
+                { Error: null } => new UiaInvocation(true, method, okDetail),
+                _ => new UiaInvocation(false, method, $"页面调试协议拒绝了命令（{outcome.Error}）")
+                { Evidence = outcome.Completed > 0 ? DeliveryEvidence.Unknown : DeliveryEvidence.NotDelivered },
             };
         }
         catch (Exception error) when (
             error is WebSocketException or OperationCanceledException or JsonException or UriFormatException
                 or InvalidOperationException or ObjectDisposedException)
         {
-            return null;
+            ct.ThrowIfCancellationRequested();
+            if (!attempted) DesktopMutationLock.ThrowIfCancelledOrUnauthorized(ct);
+            return attempted ? new UiaInvocation(false, method, "页面连接中断，输入投递结果未知") : null;
         }
     }
 
@@ -572,7 +731,8 @@ public sealed class CdpDomSource
     {
         var commands = CdpInput.KeyCommands(virtualKey, modifiers);
         return commands is null
-            ? Task.FromResult<UiaInvocation?>(new UiaInvocation(false, "cdp.key", $"页面调试协议没有对应虚拟键 {virtualKey} 的键名：不发，免得发成别的键"))
+            ? Task.FromResult<UiaInvocation?>(new UiaInvocation(false, "cdp.key", $"页面调试协议没有对应虚拟键 {virtualKey} 的键名：不发，免得发成别的键")
+                { Evidence = DeliveryEvidence.NotDelivered })
             : SendInputAsync(port, windowTitle, commands, "cdp.key", $"已按键{Quiet}", ct);
     }
 
@@ -638,6 +798,8 @@ public sealed class CdpDomSource
             using var document = JsonDocument.Parse(body);
 
             CdpPage? first = null;
+            CdpPage? matching = null;
+            var count = 0;
             foreach (var target in document.RootElement.EnumerateArray())
             {
                 if (target.TryGetProperty("type", out var type) && type.GetString() != "page")
@@ -657,13 +819,15 @@ public sealed class CdpDomSource
 
                 if (Matches(page.Title, preferredTitle))
                 {
-                    return page;
+                    if (matching is not null) return null;
+                    matching = page;
                 }
 
                 first ??= page;
+                count++;
             }
 
-            return first;
+            return matching ?? (count == 1 || string.IsNullOrWhiteSpace(preferredTitle) ? first : null);
         }
         catch (Exception error) when (error is HttpRequestException or TaskCanceledException or JsonException)
         {
@@ -692,55 +856,68 @@ public sealed class CdpDomSource
     }
 
     /// <summary>
-    /// One socket per debug port, held open between calls. Not an optimisation but a requirement: a debug target
-    /// accepts one client at a time, so reading the page and then acting on it over two sockets fails with
-    /// "another client is already attached" while the first is still closing. The connection is re-established
-    /// only when the page goes away.
+    /// Reuse the socket for the endpoint selected by the page lookup. A title is a selection hint, so
+    /// a title-less read and a named action can share the socket when both resolve to the same endpoint.
     /// </summary>
     private async Task<CdpConnection?> ConnectionAsync(int port, string? preferredTitle, CancellationToken ct)
     {
-        var page = await _connect(port, preferredTitle).ConfigureAwait(false);
+        var page = await _connect(port, preferredTitle).WaitAsync(ct).ConfigureAwait(false);
         if (page is null)
         {
             return null;
         }
 
         var key = (port, page.WebSocketDebuggerUrl);
-        if (_connections.TryGetValue(key, out var existing2) && existing2.IsOpen)
+        while (true)
         {
-            // The pick is checked against the hint each time: a tab that was retitled or replaced must not keep
-            // serving the stale socket, whose coordinates are all wrong by a tab.
-            if (Matches(page.Title, preferredTitle))
+            ct.ThrowIfCancellationRequested();
+            var attempt = _connections.GetOrAdd(key, CreateConnectionAttempt);
+            var opening = attempt.Value;
+            if (opening.IsCompletedSuccessfully && opening.Result is { IsOpen: false } closed)
             {
-                return existing2;
+                if (_connections.TryRemove(new(key, attempt)))
+                {
+                    closed.Dispose();
+                }
+                continue;
             }
 
-            if (_connections.TryRemove(key, out var wrong))
+            // Cancel only this caller's wait. Other callers may still need the handshake.
+            return await opening.WaitAsync(ct).ConfigureAwait(false);
+        }
+    }
+
+    private Lazy<Task<CdpConnection?>> CreateConnectionAttempt((int Port, string Url) key)
+    {
+        // GetOrAdd can call the factory more than once. Only the published Lazy starts a socket.
+        Lazy<Task<CdpConnection?>>? attempt = null;
+        attempt = new Lazy<Task<CdpConnection?>>(OpenAsync);
+        return attempt;
+
+        async Task<CdpConnection?> OpenAsync()
+        {
+            var connection = new CdpConnection(key.Url);
+            var opened = false;
+            try
             {
-                wrong.Dispose();
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                await connection.OpenAsync(timeout.Token).ConfigureAwait(false);
+                opened = true;
+                return connection;
             }
-        }
-        if (page is null)
-        {
-            return null;
-        }
-
-        try
-        {
-            var connection = new CdpConnection(page.WebSocketDebuggerUrl);
-
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeout.CancelAfter(TimeSpan.FromSeconds(5));
-
-            await connection.OpenAsync(timeout.Token).ConfigureAwait(false);
-            _connections[key] = connection;
-            return connection;
-        }
-        catch (Exception error) when (
-            error is WebSocketException or OperationCanceledException or UriFormatException
-                or InvalidOperationException or ObjectDisposedException)
-        {
-            return null;
+            catch (Exception error) when (error is WebSocketException or OperationCanceledException or UriFormatException
+                or InvalidOperationException)
+            {
+                return null;
+            }
+            finally
+            {
+                if (!opened)
+                {
+                    connection.Dispose();
+                    _connections.TryRemove(new(key, attempt!));
+                }
+            }
         }
     }
 
@@ -815,16 +992,28 @@ public sealed class CdpDomSource
 
                 message.Append(Encoding.UTF8.GetString(buffer, 0, result.Count));
 
-                if (result.EndOfMessage && IsReplyTo(message.ToString(), 0))
+                if (!result.EndOfMessage)
                 {
+                    continue;
+                }
+
+                var reply = message.ToString();
+                if (IsReplyTo(reply, 0))
+                {
+                    if (ErrorOf(reply) is { } error)
+                    {
+                        throw new WebSocketException($"the debug target rejected Runtime.enable: {error}");
+                    }
                     return;
                 }
 
                 message.Clear();
             }
+
+            throw new WebSocketException("the debug target did not acknowledge Runtime.enable");
         }
 
-        public async Task<string?> EvaluateAsync(string expression, CancellationToken ct)
+        public async Task<string?> EvaluateAsync(string expression, CancellationToken ct, Action? beforeSend = null)
         {
             // One request at a time: replies are matched by id, and two in flight would leave this connection
             // holding an answer that belongs to the other request.
@@ -832,6 +1021,7 @@ public sealed class CdpDomSource
 
             try
             {
+                beforeSend?.Invoke();
                 var reply = await RoundTripAsync(
                     "Runtime.evaluate",
                     new { expression, returnByValue = true, awaitPromise = true },
@@ -895,8 +1085,9 @@ public sealed class CdpDomSource
         /// browser is concerned, and an unfocused page ignores key input and drops <c>:focus</c> styling. This
         /// changes what the page believes, not what the user sees.
         /// </summary>
-        /// <returns>Null when the connection died; otherwise the first protocol error, or an empty string for success.</returns>
-        public async Task<string?> RunAsync(IReadOnlyList<CdpCommand> commands, CancellationToken ct)
+        public sealed record BatchResult(int Completed, string? Error = null);
+
+        public async Task<BatchResult?> RunAsync(IReadOnlyList<CdpCommand> commands, CancellationToken ct, Action beforeSend)
         {
             await _gate.WaitAsync(ct).ConfigureAwait(false);
 
@@ -904,6 +1095,7 @@ public sealed class CdpDomSource
             {
                 if (!_focusEmulated)
                 {
+                    if (commands.Count == 0) beforeSend();
                     var enabled = await RoundTripAsync(
                         "Emulation.setFocusEmulationEnabled", new { enabled = true }, ct).ConfigureAwait(false);
                     if (enabled is null)
@@ -912,10 +1104,13 @@ public sealed class CdpDomSource
                     }
 
                     _focusEmulated = ErrorOf(enabled) is null;
+                    if (!_focusEmulated) return new BatchResult(0, "Emulation.setFocusEmulationEnabled: " + ErrorOf(enabled));
                 }
 
+                var completed = 0;
                 foreach (var command in commands)
                 {
+                    beforeSend();
                     var reply = await RoundTripAsync(command.Method, command.Params, ct).ConfigureAwait(false);
                     if (reply is null)
                     {
@@ -924,8 +1119,9 @@ public sealed class CdpDomSource
 
                     if (ErrorOf(reply) is { } error)
                     {
-                        return $"{command.Method}: {error}";
+                        return new BatchResult(completed, $"{command.Method}: {error}");
                     }
+                    completed++;
 
                     if (command.DelayMs > 0)
                     {
@@ -933,7 +1129,7 @@ public sealed class CdpDomSource
                     }
                 }
 
-                return string.Empty;
+                return new BatchResult(completed);
             }
             catch (WebSocketException)
             {
@@ -1032,12 +1228,8 @@ public sealed class CdpDomSource
             }
         }
 
-        public void Dispose()
-
-        {
-            _socket.Dispose();
-            _gate.Dispose();
-        }
+        // Callers on an expired socket may still need to release the managed semaphore.
+        public void Dispose() => _socket.Dispose();
     }
     /// <summary>
     /// The value out of a <c>Runtime.evaluate</c> response, as text. A string comes back as itself; anything

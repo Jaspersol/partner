@@ -2,7 +2,10 @@ using System.Net;
 using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
+using Partner.Desktop.Input;
 using Partner.Desktop.Perception;
+using Partner.Desktop.Tools;
+using Partner.Desktop.Windows;
 
 namespace Partner.Desktop.Tests;
 
@@ -23,9 +26,15 @@ public sealed class CdpInputWireTests
         private readonly List<Received> _received = new();
         private readonly object _gate = new();
 
-        public FakeDebugTarget(string? failMethod = null)
+        public FakeDebugTarget(string? failMethod = null, int? disconnectAtInput = null, Func<string, object>? evaluate = null,
+            Task? releaseFirstEnable = null, bool rejectFirstEnable = false, bool disconnectOnFirstEnable = false)
         {
             FailMethod = failMethod;
+            DisconnectAtInput = disconnectAtInput;
+            Evaluate = evaluate;
+            _releaseFirstEnable = releaseFirstEnable;
+            _rejectFirstEnable = rejectFirstEnable;
+            _disconnectOnFirstEnable = disconnectOnFirstEnable;
             Port = CdpRegistry.FreePort();
             _http.Prefixes.Add($"http://127.0.0.1:{Port}/");
             _http.Start();
@@ -36,6 +45,27 @@ public sealed class CdpInputWireTests
 
         /// <summary>A command the stand-in answers with a protocol error, as a page refusing it would.</summary>
         public string? FailMethod { get; }
+        public int? DisconnectAtInput { get; }
+        private Func<string, object>? Evaluate { get; }
+        private readonly Task? _releaseFirstEnable;
+        private readonly bool _rejectFirstEnable;
+        private readonly bool _disconnectOnFirstEnable;
+        private readonly TaskCompletionSource _firstEnable = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _socketUpgrades;
+
+        public Task FirstEnable => _firstEnable.Task;
+
+        public int SocketUpgrades => Volatile.Read(ref _socketUpgrades);
+
+        public CdpPage Page => new("stand-in", "http://stand-in/", $"ws://127.0.0.1:{Port}/devtools/page/1");
+
+        public int RuntimeEnables
+        {
+            get
+            {
+                lock (_gate) return _received.Count(command => command.Method == "Runtime.enable");
+            }
+        }
 
         public IReadOnlyList<Received> Commands
         {
@@ -77,9 +107,9 @@ public sealed class CdpInputWireTests
                     new
                     {
                         type = "page",
-                        title = "stand-in",
-                        url = "http://stand-in/",
-                        webSocketDebuggerUrl = $"ws://127.0.0.1:{Port}/devtools/page/1",
+                        title = Page.Title,
+                        url = Page.Url,
+                        webSocketDebuggerUrl = Page.WebSocketDebuggerUrl,
                     },
                 });
 
@@ -90,9 +120,11 @@ public sealed class CdpInputWireTests
                 return;
             }
 
-            var socket = (await context.AcceptWebSocketAsync(null).ConfigureAwait(false)).WebSocket;
+            Interlocked.Increment(ref _socketUpgrades);
+            using var socket = (await context.AcceptWebSocketAsync(null).ConfigureAwait(false)).WebSocket;
             var buffer = new byte[64 * 1024];
             var message = new MemoryStream();
+            var inputCommands = 0;
 
             while (socket.State == WebSocketState.Open && !_stop.IsCancellationRequested)
             {
@@ -123,15 +155,34 @@ public sealed class CdpInputWireTests
                 var method = request.RootElement.GetProperty("method").GetString()!;
                 var parameters = request.RootElement.TryGetProperty("params", out var found) ? found.Clone() : default;
 
+                bool firstEnable;
                 lock (_gate)
                 {
+                    firstEnable = method == "Runtime.enable" && !_received.Any(command => command.Method == "Runtime.enable");
                     _received.Add(new Received(method, parameters));
                 }
+                if (firstEnable)
+                {
+                    _firstEnable.SetResult();
+                    if (_releaseFirstEnable is not null) await _releaseFirstEnable.WaitAsync(_stop.Token).ConfigureAwait(false);
+                    if (_disconnectOnFirstEnable)
+                    {
+                        socket.Abort();
+                        return;
+                    }
+                }
 
-                var reply = method == FailMethod
+                if (method.StartsWith("Input.", StringComparison.Ordinal) && ++inputCommands == DisconnectAtInput)
+                {
+                    socket.Abort();
+                    return;
+                }
+
+                var reply = method == FailMethod || firstEnable && _rejectFirstEnable
                     ? $"{{\"id\":{id},\"error\":{{\"code\":-32000,\"message\":\"refused by the page\"}}}}"
                     : method == "Runtime.evaluate"
-                        ? $"{{\"id\":{id},\"result\":{{\"result\":{{\"type\":\"object\",\"value\":{{\"w\":1000,\"h\":640,\"dpr\":1.5}}}}}}}}"
+                        ? JsonSerializer.Serialize(new { id, result = new { result = new { value =
+                            Evaluate?.Invoke(parameters.GetProperty("expression").GetString()!) ?? new { w = 1000, h = 640, dpr = 1.5 } } } })
                         : $"{{\"id\":{id},\"result\":{{}}}}";
 
                 await socket.SendAsync(Encoding.UTF8.GetBytes(reply), WebSocketMessageType.Text, true, _stop.Token).ConfigureAwait(false);
@@ -186,6 +237,111 @@ public sealed class CdpInputWireTests
     }
 
     [Fact]
+    public async Task Named_input_and_unnamed_readback_share_the_same_debug_endpoint()
+    {
+        await using var target = new FakeDebugTarget();
+        var source = new CdpDomSource();
+
+        Assert.True((await source.TypeAsync(target.Port, "stand-in", "你好abc"))?.Ok);
+        Assert.NotNull(await source.EvaluateAsync(target.Port, "document.activeElement.value"));
+        Assert.NotNull(await source.EvaluateAsync(target.Port, "document.activeElement.value"));
+
+        Assert.Equal(1, target.RuntimeEnables);
+        Assert.Single(target.Commands, command => command.Method == "Input.insertText");
+    }
+
+    [Fact]
+    public async Task Concurrent_first_reads_share_one_connection_and_both_receive_their_reply()
+    {
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var target = new FakeDebugTarget(evaluate: expression => expression, releaseFirstEnable: release.Task);
+        var source = new CdpDomSource(connect: (_, _) => Task.FromResult<CdpPage?>(target.Page));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+        var named = source.EvaluateAsync(target.Port, "named", "stand-in", timeout.Token);
+        await target.FirstEnable.WaitAsync(timeout.Token);
+        var unnamed = source.EvaluateAsync(target.Port, "unnamed", ct: timeout.Token);
+        release.SetResult();
+
+        Assert.Collection(await Task.WhenAll(named, unnamed).WaitAsync(timeout.Token),
+            reply => Assert.Equal("(named)", reply), reply => Assert.Equal("(unnamed)", reply));
+        Assert.Equal(1, target.SocketUpgrades);
+        Assert.Equal(1, target.RuntimeEnables);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_failed_handshake_is_shared_and_the_next_read_can_reconnect(bool disconnect)
+    {
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var target = new FakeDebugTarget(evaluate: expression => expression, releaseFirstEnable: release.Task,
+            rejectFirstEnable: !disconnect, disconnectOnFirstEnable: disconnect);
+        var source = new CdpDomSource(connect: (_, _) => Task.FromResult<CdpPage?>(target.Page));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+        var first = source.EvaluateAsync(target.Port, "first", "stand-in", timeout.Token);
+        await target.FirstEnable.WaitAsync(timeout.Token);
+        var joined = source.EvaluateAsync(target.Port, "joined", ct: timeout.Token);
+        release.SetResult();
+
+        Assert.All(await Task.WhenAll(first, joined).WaitAsync(timeout.Token), Assert.Null);
+        Assert.Equal(1, target.RuntimeEnables);
+        Assert.Equal("(retry)", await source.EvaluateAsync(target.Port, "retry", ct: timeout.Token));
+        Assert.Equal(2, target.RuntimeEnables);
+    }
+
+    [Fact]
+    public async Task Cancelling_the_first_reader_does_not_cancel_the_shared_handshake()
+    {
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var target = new FakeDebugTarget(evaluate: expression => expression, releaseFirstEnable: release.Task);
+        var source = new CdpDomSource(connect: (_, _) => Task.FromResult<CdpPage?>(target.Page));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var cancelFirst = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
+
+        var first = source.EvaluateAsync(target.Port, "first", "stand-in", cancelFirst.Token);
+        await target.FirstEnable.WaitAsync(timeout.Token);
+        var joined = source.EvaluateAsync(target.Port, "joined", ct: timeout.Token);
+        cancelFirst.Cancel();
+
+        Assert.Null(await first.WaitAsync(timeout.Token));
+        release.SetResult();
+        Assert.Equal("(joined)", await joined.WaitAsync(timeout.Token));
+        Assert.Equal(1, target.RuntimeEnables);
+    }
+
+    [Fact]
+    public async Task A_named_uia_media_control_is_invoked_once_and_verified_against_its_observed_page()
+    {
+        const string documentId = "00000000000000000000000000000001";
+        using var window = new DesktopLiveInteractionTests.ButtonWindow(title: "stand-in", topMost: false,
+            showWithoutActivation: true, buttonText: "Play");
+        await using var target = new FakeDebugTarget(evaluate: expression => expression.Contains("paused:", StringComparison.Ordinal)
+            ? new { paused = window.ClickCount == 0, track = "test-track", origin = "http://stand-in", documentId }
+            : new { documentId, elements = Array.Empty<object>() });
+        var registry = new CdpRegistry();
+        registry.Register(Environment.ProcessId, target.Port);
+        var windowId = window.Handle.ToString("x");
+        var native = Assert.Single(WindowEnumerator.List(), candidate => candidate.Handle == window.Handle);
+        using var desktop = new DesktopAutomation(cdp: new CdpDomSource(), cdpPorts: registry,
+            inputMode: () => InputMode.Background, windows: () => [native]);
+        var observation = desktop.Observe(elementsFor: windowId);
+        var play = Assert.Single(observation.Elements, element => element.Name == "Play");
+        var tool = new DesktopActTool(desktop, DesktopToolPolicy.Any, null!, supportsImages: false);
+
+        var result = await tool.InvokeLocalAsync(new DesktopActTool.DesktopActArguments(windowId, play.ElementId,
+            "Media", null, null, null, null, null, null, null, MediaAction: "Play"));
+
+        Assert.True(result.Result.Ok, result.Result.Content);
+        Assert.Equal("uia", result.Action?.Method);
+        Assert.Equal("cdp.media-state", result.Action?.PostVerify?.Source);
+        Assert.Equal(VerifyDecision.AnyChange, result.Action?.PostVerify?.Decision);
+        Assert.Equal(1, window.ClickCount);
+        Assert.Empty(target.Commands);
+    }
+
+    [Fact]
     public async Task Text_goes_in_as_one_insertion_not_as_keystrokes()
     {
         await using var target = new FakeDebugTarget();
@@ -222,6 +378,18 @@ public sealed class CdpInputWireTests
         var result = await source.TypeAsync(CdpRegistry.FreePort(), "stand-in", "x");
 
         Assert.Null(result);
+    }
+
+    [Fact]
+    public async Task Disconnect_after_the_press_is_unknown_and_the_batch_is_not_replayed()
+    {
+        await using var target = new FakeDebugTarget(disconnectAtInput: 2);
+        var source = new CdpDomSource();
+        var result = await source.ClickAsync(target.Port, "stand-in", 10, 10, right: false, count: 1);
+
+        Assert.Equal(DeliveryEvidence.Unknown, result?.Evidence);
+        Assert.Equal(["mouseMoved", "mousePressed"], target.Commands.Where(command => command.Method == "Input.dispatchMouseEvent")
+            .Select(command => command.Params.GetProperty("type").GetString()));
     }
 
     [Fact]

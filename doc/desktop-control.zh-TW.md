@@ -24,7 +24,7 @@ GUI 應用程式、指令與 MCP 外部程序依系統權限存取檔案，不�
 |---|---|---|
 | `desktop_observe` | 列出視窗和其中的可互動控制項 | 不需要 |
 | `desktop_screenshot` | 截取視窗或整個桌面，疊加座標格線和控制項編號 | 不需要 |
-| `desktop_act` | 聚焦、點擊、雙擊、右鍵、按鍵（含組合鍵）、打字、捲動和拖曳 | 依檔位 |
+| `desktop_act` | 聚焦、點擊、雙擊、右鍵、按鍵、打字、捲動、拖曳和媒體控制 | 依檔位 |
 | `desktop_wait` | 等待控制項、視窗出現或畫面穩定，最多 5 秒 | 不需要 |
 | `desktop_clipboard_get` / `_set` | 讀取或寫入剪貼簿 | 寫入需要 |
 | `desktop_launch` | 啟動程式或開啟 URI；單純名稱會先查開始功能表 | 需要 |
@@ -34,7 +34,13 @@ GUI 應用程式、指令與 MCP 外部程序依系統權限存取檔案，不�
 
 - 觀察結果會回傳控制項和點擊位置；動作應用 `elementId` 指定目標，不要讓模型猜座標。
 - 控制項支援 UI Automation pattern 時直接呼叫，例如按鈕、清單項目和核取方塊，不必把視窗帶到前景。
-- 動作完成後預設附上該視窗的新截圖（`feedback=auto`），也可以選擇 `on-failure` 或 `off`。
+- `feedback` 預設為 `on-failure`，只在動作效果未確認時附圖。`auto` 會為可驗證的動作附圖，`off` 關閉附圖。
+- `desktop_observe` 搭配 `entityId` 或 `titleContains` 並傳入 `includeShortcuts=true`，可讀取控制項公開的應用程式快速鍵、選單存取鍵和 `aria-keyshortcuts`。
+- 對指定播放器呼叫 `desktop_act`，傳入 `kind=Media`、`entityId` 和 `mediaAction=Play`、`Pause` 或 `NextTrack`。暫停已暫停的播放工作階段會回傳 `ALREADY_SATISFIED`。傳送後會複查目標播放狀態，無法確認效果時停止執行。
+- `foreground` 可使用已確認綁定與焦點的應用程式快速鍵。`auto` 優先嘗試 SMTC、UI Automation、DOM 和支援的 Win32 按鈕。`background` 會略過需要前景鍵盤的候選。驗證成功的方法只會在目前的處理程序內重用。
+- Chromium 媒體頁可使用主文件或其開放 Shadow DOM 中公開的單一 `aria-keyshortcuts` 綁定。焦點須在頁面根部或目標控制項。搜尋欄等輸入控制項有焦點時會略過快速鍵。只接受可信鍵盤事件的頁面可能無法確認這類快速鍵的效果。明確指定瀏覽器 UIA 控制項時，使用原控制項執行，以同一頁面的播放狀態驗證。
+- 嵌入 `DesktopAutomation` 的宿主可透過 `IMediaKeyboardDevice` 提供有文件支援的虛擬 HID 或外部鍵盤介面卡。兩類裝置都要求目標視窗已在前景，並沿用實際組合鍵審批與狀態複查。
+- 視窗截圖會回報擷取來源、範圍、像素尺寸及螢幕位置。背景擷取使用視窗繪製、WGC，或以 CDP 補齊空白頁面區域。模式允許時也會嘗試視窗 DC，並在確認目標區域可見後使用螢幕 DC。
 - Chromium / Electron 應用的頁面控制項通常可由 UI Automation 直接發現，不需要偵錯連接埠；用 `desktop_launch` 啟動時還會開啟偵錯連接埠，使背景輸入和頁面節點更完整。
 
 ## 審批檔位

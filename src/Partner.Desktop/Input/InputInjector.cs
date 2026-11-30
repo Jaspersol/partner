@@ -3,6 +3,8 @@ using Partner.Desktop.Interop;
 
 namespace Partner.Desktop.Input;
 
+public enum DeliveryEvidence { NotDelivered, Posted, Unknown }
+
 public enum ActionKind
 {
     Focus,
@@ -31,6 +33,8 @@ public enum ActionKind
     /// only the control itself knows how far it needs to scroll.
     /// </summary>
     ScrollIntoView,
+
+    Media,
 }
 
 /// <summary>
@@ -117,7 +121,11 @@ public sealed record InjectionResult(
     bool ReleasePosted = false,
     bool ReleaseConfirmed = false,
     int Delivered = 0,
-    int Expected = 0);
+    int Expected = 0)
+{
+    public DeliveryEvidence Evidence { get; init; } = Posted ? DeliveryEvidence.Posted
+        : Delivered > 0 ? DeliveryEvidence.Unknown : DeliveryEvidence.NotDelivered;
+}
 
 /// <summary>
 /// Input injection via <c>SendInput</c>. Every call reports whether Windows accepted the event: a silently

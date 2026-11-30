@@ -1,7 +1,9 @@
 using System.IO;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using Partner.Desktop.Input;
 using Partner.Desktop.Perception;
+using Partner.Desktop.Windows;
 
 namespace Partner.Desktop.Capture;
 
@@ -20,35 +22,81 @@ public sealed class CdpAssistedCapture(
     Func<nint, int?> portOfWindow,
     Func<int, string?, CancellationToken, Task<byte[]?>> screenshot,
     Func<nint, PixelRect?> clientRect,
-    Func<nint, string?> titleOf) : IScreenCapture
+    Func<nint, string?> titleOf,
+    Func<int, string?, CancellationToken, Task<CdpDomSource.CdpViewport?>>? viewport = null) : IScreenCapture
 {
     /// <summary>How many points of the client area are sampled to decide it is blank.</summary>
     private const int SampleGrid = 8;
 
-    public async Task<CaptureResult> CaptureWindowAsync(nint handle, CancellationToken ct = default)
+    public Task<CaptureResult> CaptureWindowAsync(nint handle, CancellationToken ct = default) =>
+        CaptureWindowAsync(handle, default(WindowCaptureOptions), ct);
+
+    public async Task<CaptureResult> CaptureWindowAsync(nint handle, WindowCaptureOptions options, CancellationToken ct = default)
     {
-        var captured = await inner.CaptureWindowAsync(handle, ct).ConfigureAwait(false);
+        if (inner is GdiScreenCapture)
+        {
+            return await GdiScreenCapture.WithBudgetAsync(async token =>
+            {
+                var identity = WindowEnumerator.IdentityOf(handle);
+                var gdi = GdiScreenCapture.CaptureWindow(handle, options);
+                var completed = await CompletePageAsync(handle, gdi, token).ConfigureAwait(false);
+                if (identity != WindowEnumerator.IdentityOf(handle))
+                    return CaptureResult.Failed("capture.stale", "window moved or closed during capture");
+                if (GdiScreenCapture.Unavailable(handle) is { } unavailable) return unavailable;
+                if (completed != gdi || !GdiScreenCapture.CanFallback(gdi)) return completed;
+                return await GdiScreenCapture.FinishWindowAsync(handle, gdi, options, token).ConfigureAwait(false);
+            }, ct).ConfigureAwait(false);
+        }
+
+        var captured = await inner.CaptureWindowAsync(handle, options, ct).ConfigureAwait(false);
+        return await CompletePageAsync(handle, captured, ct).ConfigureAwait(false);
+    }
+
+    private async Task<CaptureResult> CompletePageAsync(nint handle, CaptureResult captured, CancellationToken ct)
+    {
 
         if (!captured.Ok
             || captured.ScreenRect is not { } frame
             || portOfWindow(handle) is not { } port
-            || clientRect(handle) is not { } client
-            || !LooksBlank(captured, client, frame))
+            || clientRect(handle) is not { } client)
         {
             return captured;
         }
 
         byte[]? png;
+        var page = client;
         try
         {
-            png = await screenshot(port, titleOf(handle), ct).ConfigureAwait(false);
+            using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            budget.CancelAfter(TimeSpan.FromMilliseconds(650));
+            var title = titleOf(handle);
+            if (viewport is not null)
+            {
+                if (await viewport(port, title, budget.Token).ConfigureAwait(false) is not { } geometry
+                    || CdpInput.ViewportOrigin(client, geometry.InnerWidth, geometry.InnerHeight, geometry.DevicePixelRatio) is not { } origin)
+                    return captured;
+                page = new PixelRect(origin.X, origin.Y,
+                    (int)Math.Round(geometry.InnerWidth * geometry.DevicePixelRatio),
+                    (int)Math.Round(geometry.InnerHeight * geometry.DevicePixelRatio));
+            }
+            if (!LooksBlank(captured, page, frame)) return captured;
+            png = await screenshot(port, title, budget.Token).ConfigureAwait(false);
+            if (clientRect(handle) != client || viewport is not null
+                && !MatchesPage(await viewport(port, title, budget.Token).ConfigureAwait(false)))
+                return captured;
         }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return captured; }
         catch (Exception error) when (error is not OperationCanceledException)
         {
             return captured;
         }
 
-        return png is null ? captured : Overlay(captured, frame, client, png) ?? captured;
+        return png is null ? captured : Overlay(captured, frame, page, png) ?? captured;
+
+        bool MatchesPage(CdpDomSource.CdpViewport? geometry) => geometry is { } current
+            && CdpInput.ViewportOrigin(client, current.InnerWidth, current.InnerHeight, current.DevicePixelRatio) == (page.X, page.Y)
+            && (int)Math.Round(current.InnerWidth * current.DevicePixelRatio) == page.Width
+            && (int)Math.Round(current.InnerHeight * current.DevicePixelRatio) == page.Height;
     }
 
     public Task<CaptureResult> CaptureScreenRegionAsync(int x, int y, int width, int height, CancellationToken ct = default) =>
@@ -101,6 +149,8 @@ public sealed class CdpAssistedCapture(
             using var stream = new MemoryStream(png);
             var decoder = new PngBitmapDecoder(stream, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
             page = decoder.Frames[0];
+            if (page.PixelWidth <= 0 || page.PixelHeight <= 0 || (long)page.PixelWidth * page.PixelHeight > 32 * 1024 * 1024)
+                return null;
         }
         catch (Exception error) when (error is IOException or NotSupportedException or FileFormatException or InvalidOperationException)
         {
