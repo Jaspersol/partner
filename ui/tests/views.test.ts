@@ -486,6 +486,59 @@ describe('session view', () => {
     expect(rows[1]?.text()).toContain('second')
   })
 
+  it('jumps between search matches and reveals folded results', async () => {
+    const base = await createStub().stub.session()
+    const message = base.items[0]!
+    const session = vi.fn(async () => ({
+      ...base,
+      items: [
+        { ...message, body: 'Keyword in the question' },
+        { ...message, seq: 2, kind: 'Thinking', body: 'Keyword in the reasoning' },
+        { ...message, seq: 3, kind: 'ToolCall', body: 'Keyword in a call', meta: { id: '1', name: 'clock' } },
+        { ...message, seq: 4, kind: 'ToolResult', body: 'Keyword in a tool result', meta: { id: '1', ok: 'true' } },
+        { ...message, seq: 5, kind: 'Assistant', source: 'Voice', body: 'Keyword in the answer' },
+      ],
+    }))
+    const wrapper = mount(SessionView, { props: { api: createStub({ session }).stub } })
+    await flushPromises()
+    await wrapper.get('[data-test="session-search-open"]').trigger('click')
+
+    const query = wrapper.get('[data-test="session-query"]')
+    const prev = wrapper.get<HTMLButtonElement>('[data-test="session-search-prev"]')
+    const next = wrapper.get<HTMLButtonElement>('[data-test="session-search-next"]')
+    const position = () => wrapper.get('[data-test="session-search-position"]').text()
+    const currentMatch = () => wrapper.get('[data-search-current]')
+    expect(prev.get('svg').attributes('data-icon')).toBe('arrow-up')
+    expect(next.get('svg').attributes('data-icon')).toBe('arrow-down')
+    expect(prev.element.disabled).toBe(true)
+    expect(wrapper.find('.search-panel [role="group"]').exists()).toBe(false)
+
+    await query.setValue('keyword')
+    expect(position()).toBe('1 / 5')
+    expect(currentMatch().text()).toContain('Keyword in the question')
+    await next.trigger('click')
+    expect(position()).toBe('2 / 5')
+    expect(currentMatch().get<HTMLDetailsElement>('details').element.open).toBe(true)
+    await next.trigger('click')
+    await next.trigger('click')
+    expect(position()).toBe('4 / 5')
+    expect(currentMatch().get<HTMLDetailsElement>('details').element.open).toBe(true)
+    expect(currentMatch().text()).toContain('Keyword in a tool result')
+    await prev.trigger('click')
+    expect(position()).toBe('3 / 5')
+
+    await query.setValue('answer')
+    expect(position()).toBe('1 / 1')
+    expect(next.element.disabled).toBe(true)
+    expect(currentMatch().text()).toContain('Keyword in the answer')
+    await query.setValue('no results')
+    expect(position()).toBe('0 / 0')
+    expect(wrapper.find('[data-search-current]').exists()).toBe(false)
+    await wrapper.get('[data-test="session-search-close"]').trigger('click')
+    expect(wrapper.find('[data-test="session-fold"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
   it('does nothing when a message is clicked', async () => {
     const { stub } = createStub()
     const wrapper = mount(SessionView, { props: { api: stub } })

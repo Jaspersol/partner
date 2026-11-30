@@ -10,14 +10,13 @@ import type {
   PendingApproval,
   QueueItem,
   QueueSummary,
+  SessionItem,
   SessionView,
   SessionWindow,
 } from '../api'
-import { sourceLabel } from '../sessionKind'
 import { isPageHidden } from '../pageVisibility'
 import ApprovalBanner from '../components/ApprovalBanner.vue'
 import Icon from '../components/Icon.vue'
-import Segmented from '../components/Segmented.vue'
 import Composer from '../components/Composer.vue'
 import EventList from '../components/EventList.vue'
 import DayPicker from '../components/DayPicker.vue'
@@ -67,25 +66,17 @@ const view = ref<SessionView | null>(null)
 const loaded = ref(false)
 const selectedSeq = ref<number | null>(null)
 const query = ref('')
-const sourceFilter = ref('all')
 const composer = ref<InstanceType<typeof Composer> | null>(null)
 
 const conversation = computed(() => view.value?.conversation ?? null)
 const withdrawn = computed(() => conversation.value?.withdrawn ?? null)
 
-const sources = computed(() => {
-  const seen = new Set((view.value?.items ?? []).map((item) => item.source))
-  return ['all', ...Array.from(seen).sort()]
-})
-
 /** Filtering happens over the loaded window; the API has no full-text search for events. */
+const searchText = computed(() => query.value.trim().toLowerCase())
 const visible = computed(() => {
-  const text = query.value.trim().toLowerCase()
-  return (view.value?.items ?? []).filter((item) => {
-    const matchesSource = sourceFilter.value === 'all' || item.source === sourceFilter.value
-    const matchesText = text === '' || item.body.toLowerCase().includes(text)
-    return matchesSource && matchesText
-  })
+  const items = view.value?.items ?? []
+  const text = searchText.value
+  return text === '' ? items : items.filter((item) => item.body.toLowerCase().includes(text))
 })
 
 /** Context occupancy as a short label: what the history costs against the room the prompt has. */
@@ -173,7 +164,7 @@ function chooseDay(day: string) {
     if (!applied) return
     await nextTick()
     const el = scroller.value
-    if (el === null) return
+    if (el === null || currentMatch.value !== undefined) return
     pinning = true
     el.scrollTop = selectedDay.value === null ? el.scrollHeight : 0
     requestAnimationFrame(() => {
@@ -497,7 +488,7 @@ async function followIfFollowing() {
   await nextTick()
 
   const el = scroller.value
-  if (el === null || !following.value) {
+  if (el === null || !following.value || searchText.value !== '') {
     return
   }
 
@@ -560,11 +551,10 @@ function answer(approvalId: string, approved: boolean) {
  * </para>
  */
 const searchInput = ref<HTMLInputElement | null>(null)
+const searchPanel = ref<HTMLElement | null>(null)
+const dockStack = ref<HTMLElement | null>(null)
 
-/**
- * The search is a single icon until it is wanted. It stays open while it is doing something (a query, a source
- * filter) so a filtered list never has an invisible filter on it, and folds back on Esc.
- */
+/** The search is a single icon until opened, then stays open until dismissed. */
 const searching = ref(false)
 
 function focusSearch() {
@@ -575,15 +565,45 @@ function focusSearch() {
 
 function closeSearch() {
   query.value = ''
-  sourceFilter.value = 'all'
   searching.value = false
 }
 
-const searchOpen = computed(() => searching.value || query.value !== '' || sourceFilter.value !== 'all')
+const matches = computed(() => searchText.value === '' ? [] : visible.value)
+const chosenMatchKey = ref<number | string | null>(null)
 
-const sourceOptions = computed(() =>
-  sources.value.map((option) => ({ value: option, label: option === 'all' ? t('全部') : sourceLabel(option) })),
-)
+function matchKey(item: SessionItem): number | string {
+  // The live reply and live reasoning both have seq 0.
+  return item.streaming === true ? item.kind : item.seq
+}
+
+const matchIndex = computed(() => Math.max(0, matches.value.findIndex((item) => matchKey(item) === chosenMatchKey.value)))
+const currentMatch = computed(() => matches.value[matchIndex.value])
+
+watch([searchText, shownDay], () => { chosenMatchKey.value = null })
+
+function revealMatch(): void {
+  const el = scroller.value
+  const row = el?.querySelector<HTMLElement>('li[data-search-current]')
+  const panel = searchPanel.value
+  const dock = dockStack.value
+  if (!el || !row || !panel || !dock) return
+  const details = row.querySelector<HTMLDetailsElement>(':scope > .stack > details')
+  if (details) details.open = true
+  const top = panel.getBoundingClientRect().bottom + 8
+  const bottom = dock.getBoundingClientRect().top
+  const rect = row.getBoundingClientRect()
+  const target = top + Math.max(0, (bottom - top - rect.height) / 2)
+  el.scrollTop += rect.top - target
+}
+
+watch([searchText, shownDay, () => currentMatch.value && matchKey(currentMatch.value)], revealMatch, { flush: 'post' })
+
+function moveMatch(direction: -1 | 1): void {
+  const { length } = matches.value
+  if (length < 2) return
+  const next = matches.value[(matchIndex.value + direction + length) % length]
+  chosenMatchKey.value = next ? matchKey(next) : null
+}
 
 /** What the composer's ring and its tooltip say. Absent until the API has said it. */
 const contextRing = computed(() => {
@@ -608,12 +628,13 @@ defineExpose({ refresh, focusSearch })
       first and last lines clear of them at rest. No toolbar: search is an icon (below), and the context meter
       lives in the composer, where the thing it measures is being written.
     -->
-    <div ref="scroller" class="scroll session-scroll" @scroll="measureFollow">
+    <div ref="scroller" class="scroll session-scroll" :class="{ 'is-searching': searchText !== '' }" @scroll="measureFollow">
       <div class="g-page chat">
         <EventList
           :items="visible"
           :correlation-items="view?.items ?? []"
           :selected-seq="selectedSeq"
+          :search-match="currentMatch"
           :latest-from-seq="conversation?.latestFromSeq ?? null"
           :withdrawn="withdrawn !== null"
           :busy="view?.busy === true"
@@ -659,12 +680,12 @@ defineExpose({ refresh, focusSearch })
       </div>
     </div>
 
-    <!-- Search: one icon until it is wanted (Ctrl+K), then a glass field with the source filter under it. -->
+    <!-- The search panel opens from the top bar with a click or Ctrl+K. -->
     <Teleport :to="topbarTools ?? 'body'" :disabled="topbarTools === null">
     <DayPicker v-if="days.length > 0" :days="days" :model-value="shownDay" @update:model-value="chooseDay" />
-    <div class="searchbar" :class="{ 'is-open': searchOpen }">
+    <div class="searchbar">
       <button
-        v-if="!searchOpen"
+        v-if="!searching"
         class="ghost search-open"
         :aria-label="t('搜索对话')"
         :title="t('搜索对话（Ctrl+K）')"
@@ -673,7 +694,7 @@ defineExpose({ refresh, focusSearch })
       >
         <Icon name="search" :size="16" />
       </button>
-      <div v-else class="search-panel g-float" @keydown.escape="closeSearch">
+      <div v-else ref="searchPanel" class="search-panel g-float" @keydown.escape="closeSearch">
         <label class="search-field">
           <Icon name="search" :size="14" class="search-glyph" />
           <input
@@ -685,21 +706,41 @@ defineExpose({ refresh, focusSearch })
             data-test="session-query"
           />
         </label>
-        <Segmented
-          v-if="sources.length > 2"
-          v-model="sourceFilter"
-          :options="sourceOptions"
-          :label="t('来源')"
-          data-test="session-source-filter"
-        />
-        <button class="ghost" :aria-label="t('关闭搜索')" data-test="session-search-close" @click="closeSearch">
-          <Icon name="x" :size="14" />
-        </button>
+        <div class="search-actions">
+          <span v-if="searchText !== ''" class="search-position" role="status" data-test="session-search-position">
+            {{ currentMatch ? matchIndex + 1 : 0 }} / {{ matches.length }}
+          </span>
+          <button
+            class="ghost"
+            type="button"
+            :disabled="matches.length < 2"
+            :aria-label="t('上一个匹配项')"
+            :title="t('上一个匹配项')"
+            data-test="session-search-prev"
+            @click="moveMatch(-1)"
+          >
+            <Icon name="arrow-up" :size="16" />
+          </button>
+          <button
+            class="ghost"
+            type="button"
+            :disabled="matches.length < 2"
+            :aria-label="t('下一个匹配项')"
+            :title="t('下一个匹配项')"
+            data-test="session-search-next"
+            @click="moveMatch(1)"
+          >
+            <Icon name="arrow-down" :size="16" />
+          </button>
+          <button class="ghost" type="button" :aria-label="t('关闭搜索')" data-test="session-search-close" @click="closeSearch">
+            <Icon name="x" :size="14" />
+          </button>
+        </div>
       </div>
     </div>
     </Teleport>
 
-    <div class="dock-stack">
+    <div ref="dockStack" class="dock-stack">
       <ApprovalBanner
         :pending="approvals ?? []"
         :desktop="desktop ?? null"
@@ -734,10 +775,19 @@ defineExpose({ refresh, focusSearch })
   min-block-size: 0;
 }
 
+.session-scroll.is-searching {
+  overflow-anchor: none;
+}
+
 /* The page's bottom padding clears the dock at rest (a two-line box, one row of tools); the dock grows over the
    list when the box does, which is the glass doing its job. */
 .chat {
   padding-block-end: 11rem;
+}
+
+/* Leave space for the floating search panel above the first match. */
+.session-scroll.is-searching .chat {
+  margin-block-start: 3rem;
 }
 
 /* Floating things: the dock stack is anchored to the bottom and centred on the reading column. Its container
@@ -766,13 +816,6 @@ defineExpose({ refresh, focusSearch })
   display: inline-flex;
 }
 
-.search-panel {
-  position: absolute;
-  inset-block-start: calc(100% + var(--space-2));
-  inset-inline-end: 0;
-  z-index: 30;
-}
-
 .search-open {
   inline-size: 2.25rem;
   padding: 0;
@@ -783,16 +826,41 @@ defineExpose({ refresh, focusSearch })
 }
 
 .search-panel {
-  display: flex;
+  position: absolute;
+  inset-block-start: calc(100% + var(--space-2));
+  inset-inline-end: 0;
+  z-index: 30;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: var(--space-2);
+  inline-size: min(23rem, 80cqi);
   padding: var(--space-2);
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-md);
 }
 
 .search-panel input {
-  inline-size: 12rem;
+  inline-size: 100%;
+  min-inline-size: 0;
   border-radius: var(--radius-pill);
+}
+
+.search-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.search-actions button {
+  inline-size: 2rem;
+  padding-inline: 0;
+}
+
+.search-position {
+  color: var(--text-2);
+  font-size: var(--fs-meta);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .withdrawn {

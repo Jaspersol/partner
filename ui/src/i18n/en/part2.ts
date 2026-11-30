@@ -211,6 +211,8 @@ const part2: Record<string, string> = {
   '搜索对话（Ctrl+K）': 'Search conversation (Ctrl+K)',
   '来源': 'Source',
   '关闭搜索': 'Close search',
+  '上一个匹配项': 'Previous match',
+  '下一个匹配项': 'Next match',
   '模型请求创建定时任务': 'The model asks to create a scheduled task',
   '模型请求删除定时任务': 'The model asks to delete a scheduled task',
 

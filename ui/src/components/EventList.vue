@@ -16,6 +16,7 @@ const props = defineProps<{
   /** Unfiltered events provide the evidence for receipt uniqueness and the current tool batch. */
   correlationItems?: SessionItem[] | undefined
   selectedSeq: number | null
+  searchMatch?: SessionItem | undefined
   /**
    * The first seq of the latest conversation, from `conversation.latestFromSeq`. Delete is offered only for
    * rows at or after it: deleting anything earlier would leave newer history answering a question that no
@@ -54,8 +55,8 @@ function localTime(at: string): string {
  */
 type Row =
   | { kind: 'event'; item: SessionItem; selectable: boolean }
-  | { kind: 'tool'; seq: number; name: string; args: string; status: 'running' | 'ok' | 'failed' | 'denied' | 'not_started' | 'unconfirmed' | 'timeout'; result: string | null }
-  | { kind: 'thinking'; key: string; body: string; running: boolean; since: string | null }
+  | { kind: 'tool'; seq: number; resultSeq?: number; name: string; args: string; status: 'running' | 'ok' | 'failed' | 'denied' | 'not_started' | 'unconfirmed' | 'timeout'; result: string | null }
+  | { kind: 'thinking'; item: SessionItem; key: string; body: string; running: boolean; since: string | null }
   | { kind: 'recall'; seq: number; body: string }
   | { kind: 'fold'; key: string; open: boolean; label: string }
 
@@ -154,6 +155,7 @@ const allRows = computed<Row[]>(() => {
         out[at] = {
           kind: 'tool',
           seq: (out[at] as ToolRow).seq,
+          resultSeq: item.seq,
           name: (out[at] as ToolRow).name,
           args: receipt?.path ? JSON.stringify({ path: receipt.path }) : (out[at] as ToolRow).args,
           status: receipt?.status ?? receiptStatus(item),
@@ -180,6 +182,7 @@ const allRows = computed<Row[]>(() => {
     if (item.kind === 'Thinking' || item.kind === 'ThinkingStreaming') {
       out.push({
         kind: 'thinking',
+        item,
         // A live row has no seq of its own, so it is keyed by what it is rather than by where it sits.
         key: item.streaming === true ? 'thinking-streaming' : `thinking-${item.seq}`,
         // The live row's text lives in `reasoning`; a logged one carries it in the body like every other event.
@@ -254,6 +257,8 @@ function isAssistantRow(row: Row | undefined): boolean {
  */
 const drawn = computed(() => {
   const source = allRows.value
+  if (props.searchMatch !== undefined) return { rows: source, inside: [] }
+
   const out: Row[] = []
   const inside: boolean[] = []
 
@@ -299,6 +304,22 @@ const drawn = computed(() => {
 })
 
 const rows = computed(() => drawn.value.rows)
+
+function isSearchMatch(row: Row): boolean {
+  const match = props.searchMatch
+  if (match === undefined) return false
+  switch (row.kind) {
+    case 'event':
+    case 'thinking':
+      return row.item === match
+    case 'recall':
+      return row.seq === match.seq
+    case 'tool':
+      return row.seq === match.seq || row.resultSeq === match.seq
+    case 'fold':
+      return false
+  }
+}
 
 /**
  * Which side of the conversation a row sits on, and whether it opens a run.
@@ -569,6 +590,7 @@ function rowSeq(index: number): number | null {
       :data-first="layout[index]?.first ? 'true' : 'false'"
       :data-folded="drawn.inside[index] ? 'true' : undefined"
       :data-chat-anchor-key="row.kind === 'event' ? `event-${rowKey(row)}` : rowKey(row)"
+      :data-search-current="isSearchMatch(row) ? 'true' : undefined"
       :data-row="index"
       :tabindex="row.kind === 'event' && row.selectable && index === focusIndex ? 0 : -1"
       :aria-current="row.kind === 'event' && row.selectable && row.item.seq === selectedSeq ? 'true' : undefined"
