@@ -59,6 +59,7 @@ public sealed class DesktopLaunchTool : ITool
     public ToolSpec Spec { get; } = new(
         "desktop_launch",
         "启动一个程序或打开一个 URI。可以是可执行文件路径、URI，或**开始菜单里的程序名**（例如 '网易云音乐'、'记事本'）。"
+        + "自动和后台模式默认显示新窗口但不激活，并将它放到窗口叠放顺序的最底层。需要最小化启动时传 minimized=true。"
         + "启动之后先用 desktop_observe 看它是否出现，再对它的窗口动手。"
         + "浏览器/Electron 程序（chrome、msedge、electron 等）会附带开一个页面调试端口，于是它的按钮、链接、"
         + "输入框会作为控件出现在 desktop_observe 里，可以直接按名字点，而不用靠坐标。"
@@ -67,7 +68,8 @@ public sealed class DesktopLaunchTool : ITool
         """
         {"type":"object","properties":{
           "target":{"type":"string","description":"可执行文件、文档、URI 或开始菜单程序名"},
-          "arguments":{"type":"string","description":"可选命令行参数；要读取 Electron 程序的页面控件，就在这里传 --remote-debugging-port=9222"}
+          "arguments":{"type":"string","description":"可选命令行参数；要读取 Electron 程序的页面控件，就在这里传 --remote-debugging-port=9222"},
+          "minimized":{"type":"boolean","description":"是否请求最小化启动，默认 false"}
         },"required":["target"],"additionalProperties":false}
         """);
 
@@ -102,7 +104,7 @@ public sealed class DesktopLaunchTool : ITool
 
         try
         {
-            return await LaunchAsync(target, resolved.Value, arguments.Arguments, isEnabled, ct).ConfigureAwait(false);
+            return await LaunchAsync(target, resolved.Value, arguments, isEnabled, ct).ConfigureAwait(false);
         }
         catch (Exception error) when (error is not OperationCanceledException)
         {
@@ -150,19 +152,20 @@ public sealed class DesktopLaunchTool : ITool
     private async Task<ToolResult> LaunchAsync(
         string target,
         (string Path, string? Note) resolved,
-        string? arguments,
+        LaunchArguments arguments,
         Func<bool>? isEnabled,
         CancellationToken ct)
     {
         var background = (_inputMode?.Invoke() ?? InputMode.Foreground) != InputMode.Foreground;
+        var minimized = arguments.Minimized == true;
 
         // A port the caller already asked for is used as it stands. Adding a second one would be a duplicate
         // flag, and which of the two an application honours is not worth guessing.
-        var asked = RequestedPort(arguments);
+        var asked = RequestedPort(arguments.Arguments);
         var port = asked ?? 0;
         var chromium = asked is not null || CdpRegistry.IsChromiumFamily(resolved.Path);
 
-        var commandLine = arguments;
+        var commandLine = arguments.Arguments;
         if (chromium && asked is null)
         {
             port = CdpRegistry.FreePort();
@@ -171,9 +174,9 @@ public sealed class DesktopLaunchTool : ITool
                 : $"{commandLine} --remote-debugging-port={port}";
         }
 
-        if (background)
+        if (background || minimized)
         {
-            return await LaunchInBackgroundAsync(target, resolved, commandLine, chromium, port, isEnabled, ct).ConfigureAwait(false);
+            return await LaunchInBackgroundAsync(target, resolved, commandLine, chromium, port, minimized, isEnabled, ct).ConfigureAwait(false);
         }
 
         var info = new ProcessStartInfo(resolved.Path)
@@ -218,8 +221,7 @@ public sealed class DesktopLaunchTool : ITool
     }
 
     /// <summary>
-    /// The same launch, without taking the screen: started with "show, don't activate", its windows sent to the
-    /// bottom of the z-order, and the foreground handed back if the program grabbed it.
+    /// Requests a minimized or non-activating launch and checks where the new windows ended up.
     /// </summary>
     private async Task<ToolResult> LaunchInBackgroundAsync(
         string target,
@@ -227,6 +229,7 @@ public sealed class DesktopLaunchTool : ITool
         string? commandLine,
         bool chromium,
         int port,
+        bool minimized,
         Func<bool>? isEnabled,
         CancellationToken ct)
     {
@@ -244,11 +247,11 @@ public sealed class DesktopLaunchTool : ITool
         }
         DesktopMutationLock.ThrowIfCancelledOrUnauthorized(ct);
 
-        var processId = BackgroundLaunch.Start(resolved.Path, commandLine);
+        var processId = BackgroundLaunch.Start(resolved.Path, commandLine, minimized);
 
         // Settled alongside the port wait rather than after it: the window appears while the port is still
         // opening, and parking it late is parking it after the user already saw it.
-        var settling = BackgroundLaunch.SettleAsync(before, processId, ct);
+        var settling = BackgroundLaunch.SettleAsync(before, processId, minimized, ct);
 
         var opened = false;
         try
@@ -271,11 +274,13 @@ public sealed class DesktopLaunchTool : ITool
             throw;
         }
 
-        var placement = BackgroundLaunch.Describe(await settling.ConfigureAwait(false));
+        var placement = BackgroundLaunch.Describe(await settling.ConfigureAwait(false), minimized);
         ct.ThrowIfCancellationRequested();
+        var foregroundCheck = await BackgroundLaunch.CheckForegroundAsync(before, processId, minimized, ct).ConfigureAwait(false);
         var result = BuildResult(target, resolved.Note, processId, chromium, opened, chromium ? port : 0);
 
-        return new ToolResult(result.Ok, $"{result.Content}\n{placement}");
+        return new ToolResult(result.Ok, $"{result.Content}\n{placement}"
+            + (foregroundCheck is null ? string.Empty : $"\n{foregroundCheck}"));
     }
 
     /// <summary>
@@ -420,5 +425,5 @@ public sealed class DesktopLaunchTool : ITool
         candidate.Contains(target, StringComparison.OrdinalIgnoreCase)
         || target.Contains(candidate, StringComparison.OrdinalIgnoreCase);
 
-    private sealed record LaunchArguments(string? Target, string? Arguments);
+    private sealed record LaunchArguments(string? Target, string? Arguments, bool? Minimized);
 }

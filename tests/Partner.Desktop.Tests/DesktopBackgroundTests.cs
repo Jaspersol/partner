@@ -344,23 +344,25 @@ public sealed class DesktopBackgroundTests
         var launched = BackgroundLaunch.LaunchedWindows(before, processId: 77, new[]
         {
             Window(1, 5, 10),      // was there before the launch
-            Window(3, 77, null),   // the process that was started (its start time may be unreadable)
-            Window(4, 90, 2000),   // a process that began after the launch: a launcher handing off to the real program
-            Window(5, 91, 500),    // a new window of a program that was already running — the user's own
-            Window(6, 92, null),   // someone else, and nothing to say it began after the launch
+            Window(3, 77, 1100),   // a new window of the started process
+            Window(4, 90, 2000),   // another process started concurrently
+            Window(5, 77, 500),    // the shell returned a process that was already running
+            Window(6, 77, null),   // the process start time cannot be confirmed
         });
 
-        Assert.Equal(new nint[] { 3, 4 }, launched.Select(window => window.Handle).ToArray());
+        Assert.Equal((nint)3, Assert.Single(launched).Handle);
     }
 
     [Theory]
-    [InlineData(0, false, false, "没有看到新窗口")]
-    [InlineData(1, false, false, "没有动你的前台窗口")]
-    [InlineData(2, true, true, "已还给原来的窗口")]
-    [InlineData(1, true, false, "还回去没成功")]
-    public void The_launch_says_what_happened_to_the_screen(int parked, bool taken, bool restored, string expected)
+    [InlineData(0, 0, true, false, false, "没有看到新窗口")]
+    [InlineData(2, 1, true, false, false, "1/2 个新窗口已最小化")]
+    [InlineData(1, 1, false, false, false, "1/1 个新窗口已放到最底层")]
+    [InlineData(2, 2, true, true, true, "前台已还给原来的窗口")]
+    [InlineData(1, 0, true, true, false, "未确认已还给原来的窗口")]
+    public void The_launch_says_what_happened_to_the_screen(
+        int seen, int placed, bool minimized, bool taken, bool restored, string expected)
     {
-        var text = BackgroundLaunch.Describe(new BackgroundLaunch.Outcome(parked, restored, taken));
+        var text = BackgroundLaunch.Describe(new BackgroundLaunch.Outcome(seen, placed, restored, taken), minimized);
 
         Assert.Contains(expected, text, StringComparison.Ordinal);
     }

@@ -116,6 +116,11 @@ public sealed class DesktopBackgroundLiveTests
 
             Assert.False(window!.IsForeground, "the browser took the foreground");
             AssertForeground(foregroundBefore, "after the launch", window.Handle);
+            Assert.False(window.IsMinimized, launched.Content);
+            Assert.Contains("已放到最底层", launched.Content, StringComparison.Ordinal);
+            var zOrder = WindowEnumerator.List().Select(candidate => candidate.Handle).ToList();
+            if (zOrder.Contains(foregroundBefore))
+                Assert.True(zOrder.IndexOf(window.Handle) > zOrder.IndexOf(foregroundBefore), "the browser is above the previous foreground window");
 
             var entityId = $"{window.Handle:x}";
 
@@ -257,6 +262,15 @@ public sealed class DesktopBackgroundLiveTests
 
             NativeMethods.ShowWindow(window.Handle, 7); // SW_SHOWMINNOACTIVE
             Assert.True(NativeMethods.IsIconic(window.Handle));
+
+            automation.Observe(elementsFor: entityId);
+            var wait = await new DesktopWaitTool(automation)
+                .InvokeAsync(JsonSerializer.Serialize(new { entityId, kind = "stillFrame" }));
+            Assert.False(wait.Ok);
+            Assert.Contains("已最小化", wait.Content, StringComparison.Ordinal);
+            Assert.DoesNotContain("focus", wait.Content, StringComparison.Ordinal);
+            Assert.True(NativeMethods.IsIconic(window.Handle));
+            AssertForeground(foregroundBefore, "after waiting on the minimized window", window.Handle);
 
             var focus = await ActAsync(ActionKind.Focus, new ActionParams());
             Assert.True(focus.Injection!.Posted, focus.Injection.Detail);

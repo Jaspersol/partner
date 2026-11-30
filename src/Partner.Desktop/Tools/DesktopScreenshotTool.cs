@@ -49,6 +49,7 @@ public sealed class DesktopScreenshotTool(DesktopAutomation automation, IMediaSt
     public ToolSpec Spec { get; } = new(
         "desktop_screenshot",
         "把一个窗口的截图发给模型看（UIA 看不见的应用——Electron、游戏、画布——靠这个）。"
+        + "截图不会激活窗口或移动鼠标。目标已最小化时，先按需用 desktop_window restore 还原。"
         + "不传 entityId 就截当前前台窗口。**图上会叠坐标网格和控件标记**：网格刻度上的数字是屏幕坐标，"
         + "带标记的控件可以直接用它的 elementId 去 desktop_act（点击点由服务端算），没有标记的地方才靠读网格给坐标。"
         + "结果里带窗口 id、窗口在屏幕上的矩形、标记清单和可直接照抄的 desktop_act 调用"
@@ -102,7 +103,7 @@ public sealed class DesktopScreenshotTool(DesktopAutomation automation, IMediaSt
             // Windows reports a minimized window as a 160×28 stub at -32000,-32000. Capturing that returns a
             // blank sliver, and the model then reasons about — and clicks — coordinates in the void.
             return new ToolResult(false, $"'{entity.Label}' 已最小化（只有 160×28 的占位矩形，截不到内容）："
-                + "先 desktop_act focus 把它还原，再截图");
+                + "如需截图，先用 desktop_window restore 还原并重新观察；自动和后台模式下还原时请求不激活窗口");
         }
 
         var frame = await automation.CaptureWindowAsync(handle, ct).ConfigureAwait(false);

@@ -414,13 +414,12 @@ public sealed class DesktopActTool(
         + "doubleClick / keyPress / typeText / scroll / scrollIntoView / drag。"
         + "媒体目标使用 kind=Media、mediaAction=Play/Pause/NextTrack 和指定窗口的 entityId（也可指定控制该动作的 elementId）。"
         + "给了 elementId 就按控件操作（leftClick / focus / scrollIntoView 优先走 UI Automation 的 "
-        + "Invoke / Select / Toggle / SetFocus / ScrollItem，**不需要该窗口在前台**；控件没有对应 pattern 时才点它的中心点），不必再给坐标；"
+        + "Invoke / Select / Toggle / ScrollItem 允许后台操作；原生控件 SetFocus 可能激活窗口；控件没有对应 pattern 时才考虑其中心点），不必再给坐标；"
         + "否则用 x/y——"
         + "**屏幕坐标**（desktop_observe 的 clickAt 就是屏幕坐标，可直接用），且必须落在虚拟桌面范围内。"
         + "或者更稳：用 px/py + mediaId——直接给 desktop_screenshot（含 zoomAt 放大图）结果那张图上的像素，换算由服务端做。"
         + "x/y 落在哪个已观察窗口里，就作用于那个窗口；跨多个窗口有歧义时会拒绝并列出候选，此时要显式传 entityId。"
-        + "点还必须真的能落到目标窗口上：若该点被别的窗口挡住（包括本应用自己的窗口），会拒绝并报出挡住的窗口——"
-        + "先对目标 focus 把它带到前台，再点。"
+        + "使用系统鼠标时，若落点被挡，工具会按模式尝试把目标置前，或拒绝动作。后台模式只使用可定向的通道。"
         + "若结果里写「已在后台执行」，说明这次没有动用户的前台窗口和指针：桌面输入模式为 auto / background 时，"
         + "desktop_launch 启动的浏览器 / Electron 程序，坐标、按键、打字、滚轮都走页面协议在后台完成；"
         + "background 下做不到后台的动作会被拒绝并列出替代办法——照着换通道，不要重试同一个动作。"
@@ -430,8 +429,8 @@ public sealed class DesktopActTool(
         + "scroll 需要 scrollDelta（**格数**：正数向上滚，负数向下滚，一次 3 格比较合适）；"
         + "scrollIntoView 只需 elementId（由控件自己报距离，不用猜滚多少）；drag 需要 x/y + toX/toY。"
         + "执行前会重新观察并核对目标是否仍是同一个窗口/控件。"
-        + "动作执行后，若校验不能确认效果（画面无变化或无法判断）会附上该窗口的新截图（含网格与标记，mediaId 可直接供 px/py 用），"
-        + "不需要再手动 desktop_screenshot 才能看见效果；默认只在校验不能确认效果时附图（省钱）；feedback=auto 每次都附图；feedback=off 全关。",
+        + "回执或附图足以确认目标时即可结束。投递可能已发生且证据不足时，只读复查目标状态。"
+        + "默认仅在校验未确认效果时尝试附图（含网格与标记，mediaId 可供 px/py 使用）；feedback=auto 为可验证的动作附图；feedback=off 关闭附图。",
         """
         {"type":"object","properties":{
           "entityId":{"type":"string","description":"窗口 id；给了 elementId 或 x/y 时可省略"},
@@ -1086,7 +1085,7 @@ public sealed class DesktopActTool(
         ActionKind.MovePointer or ActionKind.LeftClick or ActionKind.RightClick or ActionKind.Scroll
             or ActionKind.Drag or ActionKind.DoubleClick
             when target.IsMinimized =>
-            $"'{target.Label}' 已最小化（矩形是 -32000 处的占位值）：先对它执行 focus 还原，再操作",
+            $"'{target.Label}' 已最小化（矩形是 -32000 处的占位值）：先用 desktop_window restore 还原并重新观察，再操作",
 
         ActionKind.MovePointer or ActionKind.LeftClick or ActionKind.RightClick or ActionKind.Scroll
             or ActionKind.DoubleClick when point is null =>
@@ -1412,15 +1411,12 @@ public sealed class DesktopActTool(
 
         var verified = action.PostVerify?.Decision switch
         {
+            VerifyDecision.AnyChange when action.PostVerify.Source == "uia.state" => "校验：目标控件状态已变化",
             VerifyDecision.AnyChange => "校验：画面已变化",
-
-            // The one sentence an agent cannot act on, so it carries what to do about it. "Nothing changed" is
-            // three different problems — the click missed, the control needs a hover first, or the effect is
-            // somewhere this measurement does not look — and the result says which to try.
+            VerifyDecision.NoChange when action.PostVerify.Source == "uia.state" => "校验：目标控件状态无变化（效果未被确认）",
             VerifyDecision.NoChange => action.PostVerify?.IntersectedAreaRatio > 0
-                ? "校验：画面有变化但不在目标控件上（点偏了或效果在别处）"
-                : "校验：画面无变化（效果未被确认）· 可以试：先 movePointer 到它再点；或用 scrollIntoView 先滚进视野再点；或重新 desktop_observe 拿新的点击点",
-
+                ? "校验：画面变化未达到目标区域的判定阈值（效果未被确认）"
+                : "校验：画面无变化（效果未被确认）",
             VerifyDecision.Indeterminate => $"校验：无法判断（{action.PostVerify?.Reason}）",
             _ => "校验：未执行",
         };

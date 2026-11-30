@@ -61,14 +61,14 @@ GUI 應用程式、指令與 MCP 外部程序依系統權限存取檔案，不�
 
 所有護欄都會在注入輸入前檢查：
 
-- 按鍵和打字要求目標視窗位於前景，否則先聚焦。
+- 使用系統鍵盤時，目標視窗須已位於前景。頁面協定和控制項值操作可在背景進行。
 - 座標必須位於目標視窗及虛擬桌面內；越界會直接拒絕，不會夾到邊緣。
-- 落點被其他視窗遮住時，會先嘗試把目標帶到前景；失敗則拒絕並說明遮擋視窗。
-- 最小化視窗不能截圖或點擊，必須先聚焦還原。
+- 使用系統滑鼠且落點受遮擋時，`auto` 和 `foreground` 可嘗試將目標帶到前景。`background` 略過系統滑鼠。
+- 截圖不會啟用視窗或移動游標。最小化視窗需先用 `desktop_window restore` 還原，再截圖或依座標點擊。`auto` 和 `background` 會要求還原時不啟用視窗。
 - 結果會寫明目標視窗，並分開報告「是否已發出」和「畫面是否改變」。第一行是 `{"code","delivery","retry"}`：護欄拒絕為 `not_delivered` + `safe`；已發出但未確認效果為 `posted_unverified` + `unsafe`。
 - 密碼欄位（UI Automation 的 `IsPassword`，或頁面 `type=password` / `autocomplete` 含 password 的輸入框）不會輸出值；寫入後只比較「空/已填」狀態。
 - 系統快速鍵要單獨審批：任何含 Win 的組合、Alt+F4、Alt+Tab、Ctrl+Alt+* 及 Ctrl+Shift+Esc。批准不會授予任務租約。
-- 對帶有 `elementId` 的按鍵或打字，先呼叫 SetFocus，再確認 `HasKeyboardFocus`。若焦點不在目標控制項上，便拒絕並指出目前焦點。
+- 使用系統鍵盤操作指定原生控制項時，會在已處於前景的目標視窗內呼叫 SetFocus，再確認 `HasKeyboardFocus`。
 - 同一視窗內身分相同的控制項會標記為 `ambiguous`；依 `elementId` 操作會回傳 `AMBIGUOUS_TARGET`，要求改用座標或縮小觀察範圍。
 - 截圖前後會核對視窗代碼、行程啟動時間和矩形。期間視窗移動或被替換時，該張圖會丟棄。
 - 卡住的視窗先用 `SendMessageTimeout(WM_NULL, 2s)` 預探測；回傳 `APP_UNRESPONSIVE` 時不進入 UI Automation。
@@ -83,7 +83,9 @@ GUI 應用程式、指令與 MCP 外部程序依系統權限存取檔案，不�
 | `auto` | 能在背景完成就在背景，必要時才接管螢幕 |
 | `background` | 絕不接管螢幕；無法在背景完成時拒絕並提供替代方案 |
 
-背景通道只有兩條：頁面偵錯協定（只適用於 `desktop_launch` 啟動的瀏覽器 / Electron）和 UI Automation pattern。使用者已經開啟的程式沒有偵錯連接埠。
+`auto` 和 `background` 下，`desktop_launch` 預設要求顯示視窗但不啟用，並將本次啟動的視窗放到 Z 順序底層。啟動結束時若目標仍在前景，會再嘗試放到底層並恢復原前景。需要最小化啟動時可明確傳入 `minimized=true`。應用程式把開啟要求交給現有行程時，視窗狀態由應用程式決定。
+
+背景操作可使用 UI Automation、已連線的頁面偵錯協定，以及媒體動作專用的 SMTC 和受支援的 Win32 `BM_CLICK`。視窗訊息僅用於已比對的標準按鈕，接收端可能忽略，仍需核對目標狀態。
 
 ## UIA 用戶端
 

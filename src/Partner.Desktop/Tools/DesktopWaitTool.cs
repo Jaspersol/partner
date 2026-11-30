@@ -40,7 +40,7 @@ public sealed class DesktopWaitTool(DesktopAutomation automation) : ITool
         "desktop_wait",
         "等待桌面上的一个条件，最多 5 秒：控件出现（kind=element，entityId + elementId）、窗口出现或消失在列表里"
         + "（kind=window，titleContains）、画面停止变化（kind=stillFrame，entityId；两帧哈希相同才算稳）。"
-        + "只读，永不审批；超时就报「未达成」并给出当前状态——慢页面不该烧掉观察步数。",
+        + "只读。核实动作结果时优先等待相关控件或窗口。stillFrame 用于等待界面停止重绘，持续刷新的窗口可能一直变化。",
         """
         {"type":"object","properties":{
           "kind":{"type":"string","enum":["element","window","stillFrame"]},
@@ -218,19 +218,24 @@ public sealed class DesktopWaitTool(DesktopAutomation automation) : ITool
 
         if (NativeMethods.IsIconic(handle))
         {
-            return new ToolResult(false, $"'{entity?.Label}' 已最小化（没有像素可测）：先 desktop_act focus 还原它");
+            return Minimized();
         }
 
         var sensor = new StabilitySensor(automation.Capture);
         var (stable, waitedMs, width, height, rounds) = await sensor
             .WaitStillAsync(handle, timeout, ct).ConfigureAwait(false);
 
+        if (NativeMethods.IsIconic(handle)) return Minimized();
+        if (width == 0 || height == 0)
+            return new ToolResult(false, "无法继续采集目标窗口。若需要确认动作效果，请检查目标控件或窗口状态。");
+
         return stable
             ? new ToolResult(true,
                 $"画面已稳定：{rounds} 轮哈希相同 / {waitedMs:0}ms（{width}×{height}）。可以放心读图、读数、点。")
             : new ToolResult(false,
-                $"等待 {timeout.TotalMilliseconds:0}ms 后画面仍在变化（{rounds} 轮）。加载中的页面会一直这样；"
-                + "延长 timeout（≤5s）或先确认这个窗口上到底发生了什么。");
+                $"等待 {timeout.TotalMilliseconds:0}ms 后画面仍在变化（{rounds} 轮）。若要验收动作，请检查具体的目标状态。");
+
+        ToolResult Minimized() => new(false, $"'{entity.Label}' 已最小化，无法等待画面稳定。可按目标检查窗口或应用状态。");
     }
 
     /// <summary>What the model asked for.</summary>

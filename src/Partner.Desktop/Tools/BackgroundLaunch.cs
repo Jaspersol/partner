@@ -10,9 +10,8 @@ namespace Partner.Desktop.Tools;
 /// Starting a program without it landing on top of what the user is doing.
 /// <para>
 /// A window opened by <c>ShellExecute</c> with the default show command activates itself: the user's editor
-/// loses the keyboard in the middle of a sentence. This starts the program with the "show, don't activate"
-/// command, then watches for the windows it opens and sends them to the bottom of the z-order — and if the
-/// program took the foreground anyway (many do, whatever they were asked), gives it back to whoever had it.
+/// loses the keyboard in the middle of a sentence. This requests a minimized or non-activating launch, then
+/// watches for windows owned by the started process and places them without activating them.
 /// </para>
 /// <para>
 /// None of this is a guarantee: "don't activate" is a request the program can ignore. What the settle step
@@ -22,11 +21,11 @@ namespace Partner.Desktop.Tools;
 internal static class BackgroundLaunch
 {
     /// <summary>
-    /// Starts <paramref name="path"/> with <c>SW_SHOWNOACTIVATE</c>. Returns the process id, or 0 when the shell
+    /// Starts <paramref name="path"/> with a non-activating show command. Returns the process id, or 0 when the shell
     /// handled the request without handing back a process (it was passed to one already running).
     /// </summary>
     /// <exception cref="Win32Exception">The shell refused to start it.</exception>
-    internal static int Start(string path, string? arguments)
+    internal static int Start(string path, string? arguments, bool minimized)
     {
         var info = new NativeMethods.ShellExecuteInfo
         {
@@ -34,7 +33,7 @@ internal static class BackgroundLaunch
             Mask = NativeMethods.SeeMaskNoCloseProcess | NativeMethods.SeeMaskFlagNoUi,
             File = path,
             Parameters = string.IsNullOrEmpty(arguments) ? null : arguments,
-            Show = NativeMethods.SwShowNoActivate,
+            Show = minimized ? NativeMethods.SwShowMinNoActive : NativeMethods.SwShowNoActivate,
         };
 
         if (!NativeMethods.ShellExecuteEx(ref info))
@@ -101,27 +100,23 @@ internal static class BackgroundLaunch
     /// <summary>
     /// The windows in <paramref name="now"/> that belong to the program that was just started.
     /// <para>
-    /// "New since the launch" is not enough: in the seconds this watches, the user may open a window of their
-    /// own, and sending <i>that</i> to the bottom — or taking the foreground back from it — would interfere
-    /// with exactly the person this is trying not to disturb. So a new window counts only if its process is
-    /// the one started, or was itself started after the launch began (a launcher that hands off to the real
-    /// program, an updater stub). A new window of a program that was already running is not ours.
+    /// A concurrent launch may belong to the user. Only place new windows whose process matches the shell's
+    /// result and started during this launch. Hand-offs to an existing process are left to that application.
     /// </para>
     /// </summary>
     internal static IReadOnlyList<DesktopWindow> LaunchedWindows(Snapshot before, int processId, IEnumerable<DesktopWindow> now) =>
-        now.Where(window => !before.Windows.Contains(window.Handle)
-                && (window.ProcessId == processId
-                    || (window.ProcessStartTicks is { } started && started >= before.StartedAtTicks)))
+        now.Where(window => MatchesLaunch(window.Handle, window.ProcessId, window.ProcessStartTicks, before, processId))
             .ToList();
 
     /// <summary>Whether a window belongs to the started program, by its process (see <see cref="LaunchedWindows"/>).</summary>
     private static bool IsLaunched(nint handle, Snapshot before, int processId)
     {
-        NativeMethods.GetWindowThreadProcessId(handle, out var pid);
-
-        return (int)pid == processId
-            || (WindowEnumerator.TryGetProcessStartTicks(pid) is { } started && started >= before.StartedAtTicks);
+        var pid = WindowEnumerator.ApplicationProcessId(handle);
+        return MatchesLaunch(handle, (int)pid, WindowEnumerator.TryGetProcessStartTicks(pid), before, processId);
     }
+
+    private static bool MatchesLaunch(nint handle, int pid, long? started, Snapshot before, int processId) =>
+        processId > 0 && pid == processId && started >= before.StartedAtTicks && !before.Windows.Contains(handle);
 
     /// <summary>
     /// What the user had in front of them before the launch, so it can be given back.
@@ -135,10 +130,43 @@ internal static class BackgroundLaunch
     }
 
     /// <summary>What the settle step saw and did, for the launch result to say plainly.</summary>
-    internal sealed record Outcome(int WindowsParked, bool ForegroundRestored, bool ForegroundTaken);
+    internal sealed record Outcome(int WindowsSeen, int WindowsPlaced, bool ForegroundRestored, bool ForegroundTaken);
+
+    /// <summary>One last check after the launch and any debug-port wait have both finished.</summary>
+    internal static async Task<string?> CheckForegroundAsync(Snapshot before, int processId, bool minimized, CancellationToken ct)
+    {
+        var foreground = NativeMethods.GetForegroundWindow();
+        if (foreground == 0 || foreground == before.Foreground || !IsLaunched(foreground, before, processId)
+            || NativeMethods.IsIconic(foreground) || NativeMethods.GetForegroundWindow() != foreground)
+        {
+            return null;
+        }
+
+        DesktopMutationLock.ThrowIfCancelledOrUnauthorized(ct);
+        if (!minimized)
+        {
+            var parked = Park(foreground);
+            RestoreForeground(before, processId, foreground, ct);
+            var placement = parked ? "已放到最底层" : "未确认已放到最底层";
+            var focus = NativeMethods.GetForegroundWindow() == foreground ? "仍在前台" : "已离开前台";
+            return $"启动后检查：目标窗口{placement}，{focus}";
+        }
+
+        if (NativeMethods.ShowWindowAsync(foreground, NativeMethods.SwShowMinNoActive))
+        {
+            for (var attempt = 0; attempt < 5; attempt++)
+            {
+                if (IsLaunched(foreground, before, processId) && NativeMethods.IsIconic(foreground))
+                    return "启动后检查：目标窗口抢占了前台，已最小化";
+                await Task.Delay(50, ct).ConfigureAwait(false);
+            }
+        }
+
+        return "启动后检查：目标窗口抢占了前台，未确认最小化成功";
+    }
 
     /// <summary>
-    /// Watches for the launched program's windows for a bounded time, sends each to the bottom of the z-order
+    /// Watches for the launched program's windows for a bounded time, places each according to the request
     /// without activating it, and returns the foreground if the program took it.
     /// <para>
     /// Polled rather than hooked: a window hook needs a message loop of its own and this runs in a service. It
@@ -146,9 +174,13 @@ internal static class BackgroundLaunch
     /// replaced by the real window is the common case, and each new window is parked as it shows up.
     /// </para>
     /// </summary>
-    internal static async Task<Outcome> SettleAsync(Snapshot before, int processId, CancellationToken ct, int budgetMs = 5000, int pollMs = 150)
+    internal static async Task<Outcome> SettleAsync(Snapshot before, int processId, bool minimized,
+        CancellationToken ct, int budgetMs = 5000, int pollMs = 150)
     {
-        var parked = new HashSet<nint>();
+        if (processId == 0) return new Outcome(0, 0, false, false);
+
+        var seen = new HashSet<nint>();
+        var parked = 0;
         var taken = false;
         var restored = false;
         var quiet = 0;
@@ -157,37 +189,27 @@ internal static class BackgroundLaunch
         while (waited < budgetMs && !ct.IsCancellationRequested)
         {
             var fresh = LaunchedWindows(before, processId, WindowEnumerator.List())
-                .Where(window => !parked.Contains(window.Handle))
+                .Where(window => !seen.Contains(window.Handle))
                 .ToList();
 
+            var foreground = NativeMethods.GetForegroundWindow();
+            var launchedInFront = foreground != before.Foreground && foreground != 0
+                && IsLaunched(foreground, before, processId);
             foreach (var window in fresh)
             {
-                Park(window.Handle);
-                parked.Add(window.Handle);
+                Place(window.Handle);
             }
 
-            // Only a launched window holding the foreground is the program taking it. A foreground the user
-            // chose — they clicked elsewhere while this was watching — is theirs and is left alone.
-            // The foreground holder is judged by its process, not by whether it was among the windows listed:
-            // a browser shows an untitled window first, which the listing skips and which took the foreground
-            // all the same.
-            var foreground = NativeMethods.GetForegroundWindow();
-            if (foreground != before.Foreground && foreground != 0 && IsLaunched(foreground, before, processId))
+            // The foreground holder can be an untitled splash window that enumeration skips.
+            if (launchedInFront)
             {
-                if (parked.Add(foreground))
-                {
-                    Park(foreground);
-                }
-
                 taken = true;
-                if (before.Foreground != 0 && NativeMethods.IsWindow(before.Foreground))
-                {
-                    restored = new InputInjector().Focus(before.Foreground).Posted;
-                }
+                Place(foreground);
+                restored = RestoreForeground(before, processId, foreground, ct);
             }
 
             quiet = fresh.Count == 0 ? quiet + 1 : 0;
-            if (parked.Count > 0 && quiet >= 8)
+            if (seen.Count > 0 && quiet >= 8)
             {
                 break;
             }
@@ -204,28 +226,53 @@ internal static class BackgroundLaunch
             waited += pollMs;
         }
 
-        return new Outcome(parked.Count, restored, taken);
+        var placed = minimized
+            ? seen.Count(handle => IsLaunched(handle, before, processId) && NativeMethods.IsIconic(handle))
+            : parked;
+        return new Outcome(seen.Count, placed, restored, taken);
+
+        void Place(nint handle)
+        {
+            if (!IsLaunched(handle, before, processId) || !seen.Add(handle)) return;
+            DesktopMutationLock.ThrowIfCancelledOrUnauthorized(ct);
+            if (minimized)
+            {
+                if (!NativeMethods.IsIconic(handle))
+                    NativeMethods.ShowWindowAsync(handle, NativeMethods.SwShowMinNoActive);
+            }
+            else if (Park(handle))
+            {
+                parked++;
+            }
+        }
     }
 
-    /// <summary>Behind everything, not activated, not moved or resized — the window stays where it opened.</summary>
-    private static void Park(nint handle) =>
-        NativeMethods.SetWindowPos(
-            handle,
-            NativeMethods.HwndBottom,
-            0,
-            0,
-            0,
-            0,
-            NativeMethods.SwpNomove | NativeMethods.SwpNosize | NativeMethods.SwpNoactivate);
+    private static bool Park(nint handle) => NativeMethods.SetWindowPos(handle, NativeMethods.HwndBottom, 0, 0, 0, 0,
+        NativeMethods.SwpNomove | NativeMethods.SwpNosize | NativeMethods.SwpNoactivate);
+
+    private static bool RestoreForeground(Snapshot before, int processId, nint launched, CancellationToken ct)
+    {
+        var current = NativeMethods.GetForegroundWindow();
+        if (current == launched && IsLaunched(current, before, processId)
+            && before.Foreground != 0 && NativeMethods.IsWindow(before.Foreground)
+            && !NativeMethods.IsIconic(before.Foreground))
+        {
+            DesktopMutationLock.ThrowIfCancelledOrUnauthorized(ct);
+            new InputInjector().Focus(before.Foreground);
+        }
+
+        return NativeMethods.GetForegroundWindow() == before.Foreground;
+    }
 
     /// <summary>The sentence the launch result carries about what happened to the user's screen.</summary>
-    internal static string Describe(Outcome outcome) => outcome switch
+    internal static string Describe(Outcome outcome, bool minimized)
     {
-        { WindowsParked: 0 } => "后台启动：没有看到新窗口出现（程序可能还在启动，或交给了已在运行的进程）",
-        { ForegroundTaken: true, ForegroundRestored: true } =>
-            $"后台启动：{outcome.WindowsParked} 个新窗口已放到最底层；程序抢了前台，已还给原来的窗口",
-        { ForegroundTaken: true } =>
-            $"后台启动：{outcome.WindowsParked} 个新窗口已放到最底层；但程序抢了前台，还回去没成功",
-        _ => $"后台启动：{outcome.WindowsParked} 个新窗口已放到最底层，没有动你的前台窗口",
-    };
+        if (outcome.WindowsSeen == 0)
+            return "后台启动：没有看到新窗口（程序可能还在启动，或由另一个进程打开），窗口状态未确认";
+
+        var placement = minimized ? "已最小化" : "已放到最底层";
+        var result = $"后台启动：{outcome.WindowsPlaced}/{outcome.WindowsSeen} 个新窗口{placement}";
+        if (!outcome.ForegroundTaken) return result + "；未观察到目标抢占前台";
+        return result + (outcome.ForegroundRestored ? "；前台已还给原来的窗口" : "；目标曾抢占前台，未确认已还给原来的窗口");
+    }
 }

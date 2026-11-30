@@ -839,8 +839,8 @@ public sealed partial class DesktopAutomation : IDisposable
         var injection = parameters.ElementId is { Length: > 0 } domElementId
             ? await TryActDomAsync(handle, entityId, domElementId, kind, ct).ConfigureAwait(false) is { } dom
                 ? FromInvocation(dom)
-                : ElementPattern(handle, entityId, kind, parameters, WalkOf(entityId), background, ct)
-            : ElementPattern(handle, entityId, kind, parameters, WalkOf(entityId), background, ct);
+                : TryElementPattern()
+            : TryElementPattern();
 
         // The pattern layer refused because the index no longer names the observed control. A coordinate
         // fallback would click whatever moved into that place, which is the wrong action.
@@ -947,6 +947,11 @@ public sealed partial class DesktopAutomation : IDisposable
             PostVerify = verify,
             Method = method,
         };
+
+        InjectionResult? TryElementPattern() =>
+            mode == InputMode.Background && kind == ActionKind.Focus && !_isForeground(handle)
+                ? null // UIA SetFocus may activate the native window.
+                : ElementPattern(handle, entityId, kind, parameters, WalkOf(entityId), background, ct);
 
         bool TargetStillMatches() => expectedObservationId is null
             || (ReferenceEquals(_lastObservation, observation)

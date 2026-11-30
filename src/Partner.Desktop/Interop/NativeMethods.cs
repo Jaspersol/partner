@@ -79,10 +79,18 @@ internal static class NativeMethods
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool IsIconic(nint hWnd);
 
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool IsZoomed(nint hWnd);
+
     /// <summary>Changes the window's show state; <see cref="SwRestore"/> un-minimizes it.</summary>
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool ShowWindow(nint hWnd, int command);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool ShowWindowAsync(nint hWnd, int command);
 
     internal const int SwRestore = 9;
 
@@ -427,6 +435,7 @@ internal static class NativeMethods
     /// <summary>Shown at its last size and position, without being activated. Also what restores a minimized
     /// window without stealing the foreground.</summary>
     internal const int SwShowNoActivate = 4;
+    internal const int SwShowMinNoActive = 7;
 
     internal const uint SeeMaskNoCloseProcess = 0x00000040;
     internal const uint SeeMaskFlagNoUi = 0x00000400;

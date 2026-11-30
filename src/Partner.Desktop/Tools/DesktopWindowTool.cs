@@ -1,6 +1,8 @@
 using System.Text.Json;
 using Partner.Core.Agent.Tools;
+using Partner.Desktop.Input;
 using Partner.Desktop.Interop;
+using Partner.Desktop.Windows;
 
 namespace Partner.Desktop.Tools;
 
@@ -26,7 +28,7 @@ public sealed class DesktopWindowTool(DesktopAutomation automation, DesktopToolP
     public ToolSpec Spec { get; } = new(
         ToolName,
         "改变一个窗口的状态：restore（还原最小化/最大化）、maximize、minimize、move（移动并可改大小）。"
-        + "对象是 desktop_observe 返回的 entityId。最小化的窗口没有可点的控件，先 restore 再操作；"
+        + "对象是 desktop_observe 返回的 entityId。自动和后台模式下，restore 请求不激活窗口。"
         + "动完之后窗口的位置变了，重新 desktop_observe 再继续。",
         """
         {"type":"object","properties":{
@@ -84,6 +86,15 @@ public sealed class DesktopWindowTool(DesktopAutomation automation, DesktopToolP
         }
 
         var handle = (nint)raw;
+        if (WindowEnumerator.ApplicationProcessId(handle) != (uint)window.ProcessId
+            || WindowEnumerator.TryGetProcessStartTicks((uint)window.ProcessId) != window.ProcessStartTicks)
+        {
+            return Task.FromResult(new ToolResult(false, "目标窗口已变化，重新 desktop_observe 后再操作"));
+        }
+        if (!policy.Allows(WindowEnumerator.GetTitle(handle)))
+        {
+            return Task.FromResult(new ToolResult(false, "当前窗口标题不在允许列表内"));
+        }
         bool ok;
         string done;
 
@@ -95,6 +106,18 @@ public sealed class DesktopWindowTool(DesktopAutomation automation, DesktopToolP
 
         switch (arguments.Action.ToLowerInvariant())
         {
+            case "restore" when automation.Mode != InputMode.Foreground:
+                if (NativeMethods.IsIconic(handle))
+                {
+                    var restored = new InputInjector().FocusInBackground(handle);
+                    var refresh = restored.Posted ? "。重新 desktop_observe 再继续。" : string.Empty;
+                    return Task.FromResult(new ToolResult(restored.Posted, $"'{window.Label}' · {restored.Detail}{refresh}"));
+                }
+                if (NativeMethods.IsZoomed(handle))
+                    NativeMethods.ShowWindow(handle, NativeMethods.SwShowNoActivate);
+                ok = !NativeMethods.IsZoomed(handle);
+                done = "已在不激活窗口的情况下还原";
+                break;
             case "restore":
                 ok = NativeMethods.ShowWindow(handle, NativeMethods.SwRestore);
                 done = "已还原";

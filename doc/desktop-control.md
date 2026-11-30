@@ -61,14 +61,14 @@ GUI 应用、命令以及 MCP 外部进程按照系统权限访问文件，不�
 
 所有护栏都会在注入输入前执行检查：
 
-- 按键和打字要求目标窗口处于前台，否则会先聚焦目标。
+- 使用系统键盘的按键和打字要求目标窗口已在前台。页面协议和控件值操作可在后台执行。
 - 坐标必须同时位于目标窗口和虚拟桌面内；越界点会直接拒绝，不会夹到边缘。
-- 如果落点被其他窗口遮挡，会先尝试把目标窗口带到前台；失败时拒绝操作并说明遮挡窗口。
-- 最小化窗口不能截图或点击，必须先聚焦并还原。
+- 回退到系统鼠标且落点被挡时，`auto` 和 `foreground` 可尝试把目标置前。`background` 跳过系统鼠标。
+- 截图本身不会置前或移动鼠标。最小化窗口需先用 `desktop_window restore` 还原，再截图或按坐标点击。`auto` 和 `background` 下还原会请求不激活窗口。
 - 结果会写明目标窗口，并分别说明“是否已发出”和“画面是否发生变化”。第一行是 `{"code","delivery","retry"}`：护栏拒绝返回 `not_delivered` + `safe`；已发出但未确认效果返回 `posted_unverified` + `unsafe`。
 - 密码字段（UI Automation 的 `IsPassword`，或页面中 `type=password` / `autocomplete` 含 password 的输入框）不会输出值；写入后只比较“空/已填”状态。
 - 系统快捷键单独审批：包括任何带 Win 的组合、Alt+F4、Alt+Tab、Ctrl+Alt+* 和 Ctrl+Shift+Esc。批准它们不会授予任务租约。
-- 对带 `elementId` 的按键或打字，先调用 SetFocus，再确认 `HasKeyboardFocus`。如果焦点没有落在目标控件上，就拒绝并指出当前焦点。
+- 用系统键盘操作指定原生控件时，会在已处于前台的目标窗口内调用 SetFocus，再确认 `HasKeyboardFocus`。
 - 同一窗口内身份相同的控件会标记为 `ambiguous`；按 `elementId` 操作时返回 `AMBIGUOUS_TARGET`，要求改用坐标或缩小观察范围。
 - 截图前后会核对窗口句柄、进程启动时间和矩形。期间窗口移动或被替换时，该截图会被丢弃。
 - 对卡住的窗口先用 `SendMessageTimeout(WM_NULL, 2s)` 预探测；若返回 `APP_UNRESPONSIVE`，就不进入 UI Automation。
@@ -83,7 +83,9 @@ GUI 应用、命令以及 MCP 外部进程按照系统权限访问文件，不�
 | `auto` | 尽量在后台完成，无法后台执行时再接管屏幕 |
 | `background` | 绝不接管屏幕；无法后台完成时拒绝并给出替代方案 |
 
-后台只有两条通道：页面调试协议（仅适用于由 `desktop_launch` 启动的浏览器 / Electron）和 UI Automation pattern。已经由用户打开的程序没有调试端口。
+`auto` 和 `background` 下，`desktop_launch` 默认请求显示窗口但不激活，并将本次启动的窗口放到 Z 顺序底层。启动结束时若目标仍在前台，会再尝试放到底层并恢复原前台。需要最小化启动时可显式传 `minimized=true`。应用把打开请求转给现有进程时，窗口状态由应用决定。
+
+后台可以使用 UI Automation、已连接的页面调试协议，以及媒体动作专用的 SMTC 和受支持的 Win32 `BM_CLICK`。窗口消息只用于已匹配的标准按钮，接收方可能忽略，仍需核对目标状态。
 
 ## UIA 客户端
 

@@ -61,14 +61,14 @@ Desktop mutations are serialized within the process. Governance decisions are ti
 
 Every guard is checked before input is injected:
 
-- Key presses and typing require the target window to be foreground; otherwise it is focused first.
+- System keyboard input requires the target window to be in the foreground. Page input and control-value operations can run in the background.
 - Coordinates must be inside both the target window and the virtual desktop. Out-of-range coordinates are refused, not clamped to an edge.
-- If another window covers the point, the target is brought forward before clicking. If that fails, the action is refused and the covering window is named.
-- Minimized windows cannot be captured or clicked; they must be focused and restored first.
+- When the system mouse is needed and another window covers the point, `auto` and `foreground` can try to bring the target forward. `background` skips the system mouse.
+- Capturing a window leaves the foreground and pointer alone. Use `desktop_window restore` before capturing or clicking coordinates in a minimized window. In `auto` and `background`, restore requests no activation.
 - Results identify the target window and separately report whether the action was posted and whether the screen changed. The first line is `{"code","delivery","retry"}`: a guard refusal is `not_delivered` + `safe`; a posted action without confirmed effect is `posted_unverified` + `unsafe`.
 - Password fields (UI Automation `IsPassword`, or page inputs with `type=password` / `autocomplete` containing password) never expose values. After writing, only empty versus filled state is compared.
 - System shortcuts require separate approval: any Win combination, Alt+F4, Alt+Tab, Ctrl+Alt+* or Ctrl+Shift+Esc. Approval does not grant a task lease.
-- Key presses and typing aimed at an `elementId` first call SetFocus and verify `HasKeyboardFocus`. If focus is elsewhere, the action is refused and the current focus is reported.
+- When using the system keyboard with a named native control, the tool calls SetFocus in the foreground target window and verifies `HasKeyboardFocus`.
 - Controls with the same identity in one window are marked `ambiguous`. Acting by `elementId` returns `AMBIGUOUS_TARGET` and asks for coordinates or a narrower observation.
 - Captures compare the window handle, process start time and rectangle before and after. A frame from a window that moved or was replaced is discarded.
 - A hung window is probed with `SendMessageTimeout(WM_NULL, 2s)` first. `APP_UNRESPONSIVE` is returned without entering UI Automation.
@@ -83,7 +83,9 @@ The “Take over the screen?” setting is `desktop.inputMode`:
 | `auto` | Completes work in the background when possible, then takes over the screen when necessary |
 | `background` | Never takes over the screen; refuses impossible actions and suggests alternatives |
 
-There are only two background channels: the page debugging protocol (only for browsers / Electron started by `desktop_launch`) and UI Automation patterns. Applications that were already open do not have a debugging port.
+In `auto` and `background`, `desktop_launch` requests that the window show without activation and sends newly launched windows to the bottom of the Z-order. If a launched window still holds the foreground at the end, the tool tries again and restores the previous foreground. Pass `minimized=true` to request a minimized start. If the application hands off the request to an existing process, the application controls the window state.
+
+Background channels include UI Automation, a connected page debugging protocol, and media-specific SMTC and supported Win32 `BM_CLICK` actions. The window message targets a matched standard button. The application may ignore it, so the tool checks the target state.
 
 ## UIA client
 
