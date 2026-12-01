@@ -130,12 +130,16 @@ async function main() {
   const workspace = join(workspaceRoot, 'Partner', 'workspace')
   mkdirSync(join(workspace, 'session'), { recursive: true })
   mkdirSync(join(workspace, 'queue'), { recursive: true })
+  mkdirSync(join(workspace, 'settings'), { recursive: true })
+  writeFileSync(join(workspace, 'settings', 'runtime.json'), JSON.stringify({ input: { utteranceGapMs: 1350 } }))
 
   const events = [
     { seq: 1, at: '2026-09-26T10:00:00+00:00', kind: 'user', source: 'text', body: 'turn on the lamp' },
     { seq: 2, at: '2026-09-26T10:00:01+00:00', kind: 'assistant', source: 'text', body: 'done' },
     { seq: 3, at: '2026-09-26T10:00:02+00:00', kind: 'toolCall', source: 'text', body: 'clock' },
     { seq: 4, at: '2026-09-26T10:00:03+00:00', kind: 'toolResult', source: 'text', body: '{"now":"12:00"}' },
+    { seq: 5, at: '2026-09-26T10:01:00+00:00', kind: 'user', source: 'text', body: 'turn off the lamp' },
+    { seq: 6, at: '2026-09-26T10:01:01+00:00', kind: 'assistant', source: 'text', body: 'lamp is off' },
   ]
   writeFileSync(join(workspace, 'session', 'events.jsonl'), events.map((e) => JSON.stringify(e)).join('\n') + '\n')
   writeFileSync(
@@ -159,6 +163,7 @@ async function main() {
     env: {
       ...process.env,
       LOCALAPPDATA: workspaceRoot,
+      WEBVIEW2_USER_DATA_FOLDER: join(workspaceRoot, 'webview'),
       // WebView2 does not expose its DOM to UI Automation; remote debugging is the way in.
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${debugPort}`,
       // Cleared so the disabled-consumer assertions describe this machine, not the developer's environment.
@@ -170,6 +175,11 @@ async function main() {
 
   let cdp
   let apiPort
+  const saveSettings = async () => {
+    await waitFor(cdp, `document.querySelector('[data-test="settings-save"]:enabled') !== null`, 'settings to be ready to save')
+    await evaluate(cdp, `document.querySelector('[data-test="settings-save"]').click()`)
+    await waitFor(cdp, `document.querySelector('[data-test="settings-status"]')?.textContent.includes('已保存') === true`, 'settings to be saved')
+  }
   try {
     // Wait for the devtools endpoint, then for the page target.
     let target
@@ -210,7 +220,7 @@ async function main() {
 
     await waitFor(cdp, 'document.querySelectorAll(\'[data-test="session-list"] li\').length > 0', 'the session list')
     const rows = await evaluate(cdp, 'document.querySelectorAll(\'[data-test="session-list"] li\').length')
-    check('the webview renders the seeded session', rows === 4, `rows=${rows}`)
+    check('the webview renders the seeded session', rows === events.length, `rows=${rows}`)
 
     // A tool call is machinery, not conversation: it is shown (a turn that called a tool must not look like
     // it did nothing) but folded, so the payload is not in the way.
@@ -235,89 +245,25 @@ async function main() {
     )
     check('a folded tool call opens on click', foldOpened, `open=${foldOpened}`)
 
-    // The queue holds only what is still in play, so the seeded failed item is compacted away at start-up and
-    // there is no failure count to show. The failure is real — it is in the seeded *session* log — but it is
-    // read there, not here.
-    const blocked = await evaluate(cdp, 'document.querySelector(\'[data-test="blocked"]\').textContent')
-
-    // A probe, not an assertion: three elements in one component were reporting three different things about
-    // one prop, which no version of this code can do. Before guessing which build the webview loaded, ask it.
-    const probe = await evaluate(
-      cdp,
-      `(() => {
-        const badge = document.querySelector('[data-test="blocked"]')
-        const announcer = document.querySelector('[data-test="blocked-announcer"]')
-        return {
-          scripts: [...document.querySelectorAll('script[src]')].map((s) => s.getAttribute('src')).join(','),
-          badgeHtml: badge?.outerHTML ?? null,
-          announcerHtml: announcer?.outerHTML ?? null,
-          announcerExists: announcer !== null,
-          badgesOnPage: document.querySelectorAll('[data-test="blocked"]').length,
-        }
-      })()`,
-    )
-    console.log('    probe:', JSON.stringify(probe).slice(0, 700))
-
+    // Startup compacts the already settled queue item.
+    const blocked = await evaluate(cdp, `document.querySelector('[data-test="blocked"]')?.textContent ?? null`)
+    const announced = await evaluate(cdp, `document.querySelector('[data-test="blocked-announcer"]')?.textContent.trim()`)
     check(
-      'the top bar badge reports what is in play, and no failure count it no longer has',
-      blocked.includes('队列') && !blocked.includes('失败'),
-      blocked.trim(),
+      'an empty queue has no failure badge and is announced in the top bar',
+      blocked === null && announced === '队列为空',
+      `badge=${blocked ?? 'absent'} announced=${announced}`,
     )
 
-    // The inspector now starts closed, so open it the way a reader would: through its own toolbar button.
-    //
-    // This is not ceremony. `element.click()` in a script fires on a `display: none` element perfectly
-    // happily, so driving the editor without opening the panel would have kept every assertion below green
-    // while describing a sequence of clicks no person could perform. Anything the script touches has to be
-    // something the script could also *see*.
-    await evaluate(cdp, `document.querySelector('[data-test="session-inspector-toggle"]').click()`)
-    // Re-read after a tick: the click and the re-render are two events, and reading in between them reports the
-    // state before the button was pressed.
-    await waitFor(cdp, 'document.querySelector(".inspector")?.offsetParent !== null', 'the inspector to open')
-
-    const inspectorState = await evaluate(
-      cdp,
-      `(() => {
-        const button = document.querySelector('[data-test="session-inspector-toggle"]')
-        return {
-          expanded: button?.getAttribute('aria-expanded'),
-          text: button?.textContent?.trim(),
-          inspectorRendered: document.querySelector('.inspector')?.offsetParent !== null,
-        }
-      })()`,
-    )
-    check(
-      'the inspector is closed on arrival and its toolbar button opens it',
-      inspectorState.expanded === 'true' && inspectorState.inspectorRendered === true,
-      `aria-expanded=${inspectorState.expanded} label=${inspectorState.text}`,
-    )
-
-    // Select the first event: the editor must fill from the API, not from local state.
-    await evaluate(cdp, 'document.querySelectorAll(\'[data-test="session-list"] li\')[0].click()')
-    await waitFor(cdp, 'document.querySelector(\'[data-test="session-draft"]\').value !== ""', 'the editor to fill')
-    const draft = await evaluate(cdp, 'document.querySelector(\'[data-test="session-draft"]\').value')
-    check('selecting an event fills the editor', draft === 'turn on the lamp', draft)
-
-    // v-model listens for input events, so setting .value alone would not be a real interaction.
-    await evaluate(
-      cdp,
-      `(() => {
-        const box = document.querySelector('[data-test="session-draft"]')
-        box.value = 'turn on the desk lamp'
-        box.dispatchEvent(new Event('input', { bubbles: true }))
-        return box.value
-      })()`,
-    )
-    await evaluate(cdp, 'document.querySelector(\'[data-test="session-save"]\').click()')
-    await waitFor(cdp, 'document.querySelector(\'[data-test="session-revisions"] li\') !== null', 'the revision history')
-
-    // The API is the judge: the edit must have been appended, not applied locally.
+    await evaluate(cdp, `(() => {
+      const restore = document.querySelector('[data-test="session-row-restore"]')
+      restore.focus()
+      restore.click()
+    })()`)
+    const draft = await evaluate(cdp, `document.querySelector('[data-test="composer-input"]').value`)
     const session = await (await fetch(`http://127.0.0.1:${port}/api/session`, { headers: { Authorization: `Bearer ${token}` } })).json()
-    const edited = session.items.find((item) => item.seq === 1)
-    check(
-      'saving from the webview appends a revision and keeps the original',
-      edited?.body === 'turn on the desk lamp' && edited?.originalBody === 'turn on the lamp' && edited?.revisionCount === 1,
-      `body=${edited?.body} original=${edited?.originalBody} revisions=${edited?.revisionCount}`,
+    check('reusing a message fills the composer and preserves the original',
+      draft === 'turn on the lamp' && session.items.find(item => item.seq === 1)?.body === draft,
+      draft,
     )
 
     const unauthorized = await fetch(`http://127.0.0.1:${port}/api/session`)
@@ -337,23 +283,10 @@ async function main() {
     )
 
     await evaluate(cdp, 'document.querySelector(\'[data-test="tab-设置"]\').click()')
-    await waitFor(cdp, 'document.querySelector(\'[data-test="utterance-gap"]\') !== null', 'the settings view')
+    await waitFor(cdp, `document.querySelector('[data-test="utterance-gap"]:enabled')?.value === '1350'`, 'the stored voice settings')
+    await evaluate(cdp, `document.querySelector('[data-test="settings-nav-input"]').click()`)
     const gap = await evaluate(cdp, 'document.querySelector(\'[data-test="utterance-gap"]\').value')
-    check('the settings view loads the stored value', Number(gap) === 1200, `utteranceGapMs=${gap}`)
-
-    // The top bar carries the queue. It no longer counts failures — the queue holds only what is still in
-    // play, so a settled failure is read in the conversation instead — but it must still report a depth and
-    // announce that work is running.
-    const badge = await evaluate(cdp, 'document.querySelector(\'[data-test="blocked"]\').textContent')
-    const announced = await evaluate(
-      cdp,
-      'document.querySelector(\'[data-test="blocked-announcer"]\')?.textContent ?? ""',
-    )
-    check(
-      'the top bar badge reports what is in play, and says so out loud',
-      badge.includes('队列') && announced.trim() !== '',
-      `badge=${badge.trim()} announced=${announced.trim()}`,
-    )
+    check('the settings view loads the stored value', Number(gap) === 1350, `utteranceGapMs=${gap}`)
 
     // Delivering from the composer: it lands in the queue, and the session is untouched.
     await evaluate(cdp, 'document.querySelector(\'[data-test="tab-会话"]\').click()')
@@ -368,7 +301,7 @@ async function main() {
       })()`,
     )
     await evaluate(cdp, 'document.querySelector(\'[data-test="composer-send"]\').click()')
-    await waitFor(cdp, 'document.querySelector(\'[data-test="session-notice"]\') !== null', 'the delivery notice')
+    await waitFor(cdp, `document.querySelectorAll('[data-test="composer-queue-item"]').length === 1`, 'the delivered input')
 
     const queueAfterSend = await (await fetch(`http://127.0.0.1:${port}/api/queue`, { headers: { Authorization: `Bearer ${token}` } })).json()
     const delivered = queueAfterSend.items.find((item) => item.payload === 'delivered from the shell')
@@ -379,17 +312,6 @@ async function main() {
       `status=${delivered?.status} lastSeq=${sessionAfterSend.lastSeq}`,
     )
 
-    const notice = await evaluate(cdp, 'document.querySelector(\'[data-test="session-notice"]\').textContent')
-    check('the composer says the work is queued rather than done', notice.includes('等待执行'), notice.trim())
-
-    // And the pending text can be read where the queue now lives: the composer's own list. The item is still
-    // Queued (no consumer yet), so it is exactly what the queue holds.
-    await evaluate(cdp, 'document.querySelector(\'[data-test="composer-queue-toggle"]\').click()')
-    await waitFor(
-      cdp,
-      'document.querySelectorAll(\'[data-test="composer-queue-item"]\').length === 1',
-      'the queued item to appear',
-    )
     const queuedRow = await evaluate(
       cdp,
       'document.querySelector(\'[data-test="composer-queue-item"]\').textContent',
@@ -408,82 +330,19 @@ async function main() {
     // otherwise a delivered message that never moves looks like a broken app.
     const consumerNote = await evaluate(cdp, 'document.querySelector(\'[data-test="composer-consumer"]\')?.textContent ?? ""')
     check('the UI explains that nothing is executing the queue', consumerNote.includes('未执行'), consumerNote.trim())
+    const cancelled = await fetch(`http://127.0.0.1:${port}/api/queue/${encodeURIComponent(delivered.itemId)}/cancel`, {
+      method: 'POST', headers: { Authorization: `Bearer ${token}` },
+    })
+    if (!cancelled.ok) throw new Error(`could not cancel the test input (${cancelled.status})`)
 
-    // ---- layout: the two things a component test cannot see --------------------------------------
-    //
-    // Everything above this line asserts on content. These two assert on *geometry*, which is why they live
-    // here and not in ui/tests: happy-dom parses the CSS but has no layout engine, so a track that scrolls
-    // its own grid out of the window looks exactly like a correct one until someone runs the real thing.
-    // Both of these were real bugs found by looking at the screen on 2026-10-01, and both were invisible to
-    // 138 passing tests.
+    // Document overflow needs a real layout engine.
+    const overflow = await evaluate(cdp, `(() => {
+      const root = document.documentElement
+      return { horizontal: root.scrollWidth - root.clientWidth, vertical: root.scrollHeight - root.clientHeight }
+    })()`)
+    check('the conversation fits the window without document scrollbars',
+      overflow.horizontal <= 2 && overflow.vertical <= 2, JSON.stringify(overflow))
 
-    // 1. Collapsing the inspector used to squeeze its track to zero rather than remove the panel, so the
-    //    panel's 1px leading border and its content were scrollable overflow of the grid: one scrollbar on
-    //    each axis, from an action that should have produced neither.
-    //
-    //    Both directions are checked, because "no scrollbar when closed" is only half a statement — a panel
-    //    that also scrolls the window when it is *open* is the same bug with the opposite default.
-    // Read after the render, not after the click. A `click()` and the re-render it causes are two separate
-    // events, and reading in the same task as the click reports the state from *before* the button was pressed
-    // — which is how this check came to claim the inspector was not rendered in either state.
-    const readInspectorState = () => evaluate(
-      cdp,
-      `(() => {
-        const shell = document.documentElement
-        return {
-          collapsed: document.querySelector('.split')?.classList.contains('is-inspector-collapsed') === true,
-          // clientWidth/Height never exceed scrollWidth/Height without a scrollbar; a two-point gap is
-          // sub-pixel rounding, the ~17px one is a real bar.
-          hOverflow: shell.scrollWidth - shell.clientWidth,
-          vOverflow: shell.scrollHeight - shell.clientHeight,
-          rendered: document.querySelector('.inspector')?.offsetParent !== null,
-        }
-      })()`,
-    )
-
-    // Whichever state it arrived in, get to closed first.
-    const beforeToggle = await readInspectorState()
-    if (!beforeToggle.collapsed) {
-      await evaluate(cdp, `document.querySelector('[data-test="session-inspector-toggle"]').click()`)
-      await waitFor(
-        cdp,
-        `document.querySelector('.split')?.classList.contains('is-inspector-collapsed') === true`,
-        'the inspector to close',
-      )
-    }
-
-    const closed = await readInspectorState()
-
-    await evaluate(cdp, `document.querySelector('[data-test="session-inspector-toggle"]').click()`)
-    await waitFor(
-      cdp,
-      `document.querySelector('.inspector')?.offsetParent !== null`,
-      'the inspector to open',
-    )
-    const open = await readInspectorState()
-    const scrollbarsInBothStates = { closed, open }
-    check(
-      'no scrollbar in either inspector state',
-      scrollbarsInBothStates.closed.hOverflow <= 2 &&
-        scrollbarsInBothStates.closed.vOverflow <= 2 &&
-        !scrollbarsInBothStates.closed.rendered &&
-        scrollbarsInBothStates.open.hOverflow <= 2 &&
-        scrollbarsInBothStates.open.vOverflow <= 2 &&
-        scrollbarsInBothStates.open.rendered,
-      `closed(h=${scrollbarsInBothStates.closed.hOverflow},v=${scrollbarsInBothStates.closed.vOverflow},shown=${scrollbarsInBothStates.closed.rendered}) ` +
-        `open(h=${scrollbarsInBothStates.open.hOverflow},v=${scrollbarsInBothStates.open.vOverflow},shown=${scrollbarsInBothStates.open.rendered})`,
-    )
-
-    // 2. A thinking row used to wrap its prose at about half the width it had. The cause was not the scroller
-    //    and not the measure: the component's `.body` was the same class name as the shell's `.body`, and a
-    //    scoped rule that sets only colour and font-size does not stop `display: grid` and
-    //    `grid-template-columns: minmax(0, var(--sidebar)) minmax(0, 1fr)` from applying. So the prose landed
-    //    in the first column, at the sidebar's width, while the collapsed summary line above it — which is a
-    //    flex row — ran the full width. Half a line, then a wrap, with nothing on screen to explain it.
-    //
-    //    This asserts the *symptom*, not the cause. The earlier version of this check asserted `overflowY`,
-    //    which was the first hypothesis and was wrong — asserting on a cause is how you end up green over a
-    //    bug that is still on screen.
     const thinkingWrap = await evaluate(
       cdp,
       `(() => {
@@ -518,10 +377,11 @@ async function main() {
     )
 
     await evaluate(cdp, 'document.querySelector(\'[data-test="tab-设置"]\').click()')
-    await waitFor(cdp, 'document.querySelector(\'[data-test="model-base-url"]\') !== null', 'the settings page')
+    await waitFor(cdp, `document.querySelector('[data-test="utterance-gap"]:enabled')?.value === '1350'`, 'the stored settings')
+    await evaluate(cdp, `document.querySelector('[data-test="settings-nav-model"]').click()`)
 
     // Settings are the configuration surface: editing them must reach the running runtime, not just the file.
-    const cards = await evaluate(cdp, `[...document.querySelectorAll('section.card h2')].map((h) => h.textContent.trim()).join('|')`)
+    const cards = await evaluate(cdp, `[...document.querySelectorAll('.settings-nav button')].map((button) => button.textContent.trim()).join('|')`)
     const limits = await evaluate(
       cdp,
       `document.querySelector('[data-test="model-context-tokens"]')?.value + '/' + document.querySelector('[data-test="model-max-tokens"]')?.value`,
@@ -529,7 +389,7 @@ async function main() {
     check('the model card exposes the context window and the output ceiling in tokens', limits === '128000/32000', limits)
     check(
       'the settings page covers every configurable subsystem',
-      cards.includes('语音识别') && cards.includes('语音合成') && cards.includes('模型') && cards.includes('桌面'),
+      cards.includes('语音输入') && cards.includes('语音输出') && cards.includes('对话模型') && cards.includes('电脑操控'),
       cards,
     )
 
@@ -540,11 +400,11 @@ async function main() {
     )
     const desktopNote = await evaluate(
       cdp,
-      '[...document.querySelectorAll(\'section.card\')].find((c) => c.querySelector(\'h2\')?.textContent.includes(\'桌面\'))?.innerText ?? ""',
+      `document.querySelector('[data-test="desktop-callout"]')?.textContent ?? ''`,
     )
     check(
       'the desktop card starts off and says what turning it on means',
-      desktopOff && desktopNote.includes('批准'),
+      desktopOff && desktopNote.includes('审批'),
       `off=${desktopOff} note=${desktopNote.slice(0, 40).replace(/\n/g, ' ')}`,
     )
 
@@ -564,14 +424,14 @@ async function main() {
         return true
       })()`,
     )
-    await evaluate(cdp, 'document.querySelector(\'[data-test="settings-save"]\').click()')
+    await saveSettings()
 
     await waitFor(
       cdp,
-      'document.querySelector(\'[data-test="status-consumer"]\').textContent.includes("消费中")',
+      'document.querySelector(\'[data-test="model-effect"]\').textContent.includes("e2e-model")',
       'the consumer to start from the settings page',
     )
-    const afterModel = await evaluate(cdp, 'document.querySelector(\'[data-test="status-consumer"]\').textContent')
+    const afterModel = await evaluate(cdp, 'document.querySelector(\'[data-test="model-effect"]\').textContent')
     check('saving a model endpoint starts the consumer without restarting the app', afterModel.includes('e2e-model'), afterModel.trim())
 
     // The key is write-only: the field must stay empty and the state must say one is stored.
@@ -584,7 +444,7 @@ async function main() {
         return true
       })()`,
     )
-    await evaluate(cdp, 'document.querySelector(\'[data-test="settings-save"]\').click()')
+    await saveSettings()
     await waitFor(
       cdp,
       'document.querySelector(\'[data-test="model-api-key-state"]\').textContent.includes("已设置")',
@@ -622,7 +482,7 @@ async function main() {
       `image=${toggled?.image} desktop=${toggled?.desktop}`,
     )
 
-    await evaluate(cdp, `document.querySelector('[data-test="settings-save"]').click()`)
+    await saveSettings()
 
     // Waited for on the server side: the switches are the form's, and the claim is about what the running
     // consumer was built with.
@@ -632,7 +492,7 @@ async function main() {
       const settings = await (await fetch(`http://127.0.0.1:${port}/api/settings`, { headers: { Authorization: `Bearer ${token}` } })).json()
       const consumerState = await (await fetch(`http://127.0.0.1:${port}/api/consumer`, { headers: { Authorization: `Bearer ${token}` } })).json()
       savedDesktop = settings.desktop
-      toolNames = consumerState.tools.map(tool => tool.name)
+      toolNames = consumerState.agentTools.find(agent => agent.scenario === 'desktop')?.tools.map(tool => tool.name) ?? []
 
       if (savedDesktop?.enabled === true && toolNames.includes('desktop_screenshot')) {
         break
@@ -651,12 +511,12 @@ async function main() {
       toolNames.includes('desktop_screenshot'),
       `tools=${toolNames.length}`,
     )
-    // Removing history from the UI: delete one event, and retract from an event onward (two-step).
+    // Delete the latest conversation, then withdraw and restore the earlier one.
     await evaluate(cdp, 'document.querySelector(\'[data-test="tab-会话"]\').click()')
     await waitFor(cdp, 'document.querySelectorAll(\'[data-test="session-list"] li\').length >= 2', 'the session list')
 
     const beforeDelete = await evaluate(cdp, 'document.querySelectorAll(\'[data-test="session-list"] li\').length')
-    await evaluate(cdp, 'document.querySelectorAll(\'[data-test="session-list"] li\')[0].click()')
+    await evaluate(cdp, `document.querySelector('[data-test="session-row-delete-inline"]').closest('li').focus()`)
     // The row's own buttons, not the `⋯` menu. The actions used to live only in that menu, and the reason was
     // the long labels covering the row; with short labels they are back on the row, which is where a reader
     // reaching for 「删除」 expects them.
@@ -671,7 +531,7 @@ async function main() {
     )
     const armedStillShown = await evaluate(
       cdp,
-      `getComputedStyle(document.querySelector('[data-test="session-row-actions"]')).display !== 'none'`,
+      `getComputedStyle(document.querySelector('[data-test="session-row-delete-inline"]').parentElement).display !== 'none'`,
     )
     check(
       'an armed confirmation does not disappear when the pointer leaves the row',
@@ -681,11 +541,11 @@ async function main() {
     await evaluate(cdp, 'document.querySelector(\'[data-test="session-row-delete-inline"]\').click()')
     await waitFor(
       cdp,
-      `document.querySelectorAll('[data-test=session-list] li').length === ${beforeDelete - 1}`,
-      'the deleted event to leave the list',
+      `!document.querySelector('[data-test="session-list"]').textContent.includes('lamp is off')`,
+      'the deleted conversation to leave the list',
     )
     const afterDelete = await evaluate(cdp, 'document.querySelectorAll(\'[data-test="session-list"] li\').length')
-    check('deleting from the UI removes one event', afterDelete === beforeDelete - 1, `${beforeDelete} -> ${afterDelete}`)
+    check('deleting from the UI removes the latest conversation', afterDelete === beforeDelete - 2, `${beforeDelete} -> ${afterDelete}`)
 
     // The whole point of the removal: it reaches the file. The seeded bodies are ASCII, so the log can be
     // searched as text — and the surviving event proves the purge stayed inside its range.
@@ -693,43 +553,33 @@ async function main() {
     const logAfterDelete = readFileSync(logPath, 'utf8')
     check(
       'deleting from the UI takes the text out of the log',
-      !logAfterDelete.includes('turn on the desk lamp') && logAfterDelete.includes('"done"'),
-      `removed=${!logAfterDelete.includes('turn on the desk lamp')} kept=${logAfterDelete.includes('"done"')}`,
+      !logAfterDelete.includes('turn off the lamp') && logAfterDelete.includes('turn on the lamp'),
+      `removed=${!logAfterDelete.includes('turn off the lamp')} kept=${logAfterDelete.includes('turn on the lamp')}`,
     )
 
-    // The retraction asks twice: the first click only arms it.
     const beforeRetract = await evaluate(cdp, 'document.querySelectorAll(\'[data-test="session-list"] li\').length')
-    await evaluate(cdp, 'document.querySelectorAll(\'[data-test="session-list"] li\')[0].click()')
-    await waitFor(cdp, `document.querySelector('[data-test="session-row-retract-inline"]') !== null`, 'the row actions')
-    await evaluate(cdp, `document.querySelector('[data-test="session-row-retract-inline"]').click()`)
-    // Arming renames the item in place rather than adding a confirm button, so wait for the armed label.
-    const armed = await waitFor(
-      cdp,
-      `document.querySelector('[data-test="session-row-retract-inline"]')?.textContent.trim() === '确认删除之后'`,
-      'the retraction to arm',
-    )
-    const stillThere = await evaluate(cdp, 'document.querySelectorAll(\'[data-test="session-list"] li\').length')
-    check(
-      'retracting asks for a second confirmation before removing anything',
-      armed && stillThere === beforeRetract,
-      `armed=${armed} rows=${stillThere}`,
-    )
-
-    await evaluate(cdp, `document.querySelector('[data-test="session-row-retract-inline"]').click()`)
+    await evaluate(cdp, `document.querySelector('[data-test="session-row-withdraw-inline"]').click()`)
     await waitFor(
       cdp,
       'document.querySelector(\'[data-test="session-list"] li\') === null',
       'the retracted events to leave the list',
     )
     const logAfterRetract = readFileSync(logPath, 'utf8')
+    const withdrawnDraft = await evaluate(cdp, `document.querySelector('[data-test="composer-input"]').value`)
     check(
-      'confirming the retraction takes the tail out of the log too',
-      !logAfterRetract.includes('turn on the desk lamp') && !logAfterRetract.includes('"done"'),
-      `bytes=${logAfterRetract.length}`,
+      'withdrawing hides the conversation and restores its prompt to the composer',
+      withdrawnDraft === 'turn on the lamp' && logAfterRetract.includes('turn on the lamp'),
+      withdrawnDraft,
     )
+    await evaluate(cdp, `document.querySelector('[data-test="session-withdrawn-cancel"]').click()`)
+    await waitFor(cdp, `document.querySelectorAll('[data-test="session-list"] li').length === ${beforeRetract}`, 'the withdrawn conversation to return')
+    const restored = await evaluate(cdp, `document.querySelector('[data-test="session-list"]').textContent.includes('turn on the lamp')`)
+    check('cancelling the withdrawal restores the conversation', restored)
 
     // Discovery: the device pickers must offer the machine's real endpoints, not a text box.
     await evaluate(cdp, `document.querySelector('[data-test="tab-设置"]').click()`)
+    await waitFor(cdp, `document.querySelector('[data-test="utterance-gap"]:enabled')?.value === '1350'`, 'the stored settings')
+    await evaluate(cdp, `document.querySelector('[data-test="settings-nav-input"]').click()`)
     // The text-input fallback carries the same test id, so the wait has to require the select specifically.
     await waitFor(
       cdp,
@@ -748,6 +598,7 @@ async function main() {
     )
 
     // A probe against a dead endpoint must explain itself, and must leave the field typeable.
+    await evaluate(cdp, `document.querySelector('[data-test="settings-nav-model"]').click()`)
     await evaluate(
       cdp,
       `(() => {
@@ -772,7 +623,7 @@ async function main() {
     const settingsRaw = await (await fetch(`http://127.0.0.1:${port}/api/settings`, { headers: { Authorization: `Bearer ${token}` } })).text()
     check('the API never returns the stored key', !settingsRaw.includes('e2e-secret'), 'value absent from the response')
 
-    // Voice: the shell has no devices in this environment, so the halves must report why rather than look dead.
+    await evaluate(cdp, `document.querySelector('[data-test="settings-nav-input"]').click()`)
     await evaluate(
       cdp,
       `(() => {
@@ -787,7 +638,7 @@ async function main() {
     // Save before expecting the device to change. Saving is explicit now — every switch on this page waits for
     // the button at the bottom, because a page where some switches save themselves and some do not is one
     // nobody can predict. The e2e has to press the button a reader would press.
-    await evaluate(cdp, `document.querySelector('[data-test="settings-save"]').click()`)
+    await saveSettings()
     await waitFor(
       cdp,
       `!document.querySelector('[data-test="input-effect"]').textContent.includes('未启用')`,

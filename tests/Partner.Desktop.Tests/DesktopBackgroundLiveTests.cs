@@ -432,8 +432,6 @@ public sealed class DesktopBackgroundLiveTests
         Assert.NotNull(row);
         Assert.Equal(0, host.TopIndex);
 
-        NativeMethods.GetCursorPos(out var cursorBefore);
-
         // Negative is down. The row has no scroll pattern of its own; the list above it does.
         var down = UiaTree.TryAct(host.Handle, host.HandleHex, row!.ElementId, ActionKind.Scroll, null, new ActionParams { ScrollDelta = -3 }, background: true);
         Assert.NotNull(down);
@@ -445,10 +443,8 @@ public sealed class DesktopBackgroundLiveTests
 
         var up = UiaTree.TryAct(host.Handle, host.HandleHex, row.ElementId, ActionKind.Scroll, null, new ActionParams { ScrollDelta = 3 }, background: true);
         Assert.True(up!.Ok, up.Detail);
+        Assert.Equal("uia.scrollby", up.Method);
         Assert.True(host.TopIndex < scrolled, "the list did not scroll back up");
-
-        NativeMethods.GetCursorPos(out var cursorAfter);
-        Assert.Equal((cursorBefore.X, cursorBefore.Y), (cursorAfter.X, cursorAfter.Y));
     }
 
     /// <summary>

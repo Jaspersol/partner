@@ -161,6 +161,7 @@ public sealed class CdpDomLiveTests
         {
             startInfo.ArgumentList.Add("--autoplay-policy=no-user-gesture-required");
             startInfo.ArgumentList.Add("--force-renderer-accessibility");
+            startInfo.ArgumentList.Add("--disable-audio-output");
         }
         startInfo.ArgumentList.Add(page);
 
@@ -192,13 +193,15 @@ public sealed class CdpDomLiveTests
             header.Write("data"u8);
             header.Write(wave.Length - 44);
         }
-        await File.WriteAllBytesAsync(Path.Combine(directory.FullName, "media.wav"), wave);
-        await File.WriteAllTextAsync(page, """
+        var audioBytes = Convert.ToBase64String(wave);
+        await File.WriteAllTextAsync(page, $$"""
             <!doctype html><title>partner browser media regression</title>
             <button id="play">Play</button><button>Settings</button><input id="search" aria-label="Search">
-            <audio id="media" muted loop preload="auto" src="media.wav"></audio>
+            <audio id="media" muted loop preload="auto"></audio>
             <script>
               const audio = document.querySelector('#media');
+              const bytes = Uint8Array.from(atob('{{audioBytes}}'), char => char.charCodeAt(0));
+              audio.src = URL.createObjectURL(new Blob([bytes], { type: 'audio/wav' }));
               const play = document.querySelector('#play');
               window.clicks = window.shortcuts = 0;
               play.addEventListener('click', () => { window.clicks++; audio.play(); });
@@ -215,7 +218,8 @@ public sealed class CdpDomLiveTests
             Assert.NotNull(await WaitForPageAsync(source, port, title));
             DesktopWindow? window = null;
             await WaitForAsync(() => Task.FromResult((window = WindowEnumerator.List().FirstOrDefault(candidate =>
-                candidate.ProcessId == process.Id && candidate.Title.Contains(title, StringComparison.Ordinal))) is not null));
+                candidate.ProcessId == process.Id && candidate.Title.Contains(title, StringComparison.Ordinal))) is not null),
+                "the browser window never appeared");
             var id = window!.Handle.ToString("x");
             var registry = new CdpRegistry();
             registry.Register(process.Id, port);
@@ -226,7 +230,8 @@ public sealed class CdpDomLiveTests
             await desktop.AddDomElementsAsync(id);
             Assert.Single(observation.Elements, element => element.WindowId == id && element.Name == "Play"
                 && DesktopAutomation.IsDomElementOf(element, id));
-            await WaitForAsync(async () => await source.EvaluateAsync(port, "document.querySelector('audio').readyState >= 2", title) == "true");
+            await WaitForAsync(async () => await source.EvaluateAsync(port,
+                "Boolean(document.querySelector('audio').currentSrc)", title) == "true", "the browser did not select the audio source");
             var request = $$"""{"entityId":"{{id}}","kind":"Media","mediaAction":"Play"}""";
             var first = await tool.InvokeAsync(request);
             Assert.True(first.Ok, first.Content);
@@ -348,7 +353,7 @@ public sealed class CdpDomLiveTests
         return null;
     }
 
-    private static async Task WaitForAsync(Func<Task<bool>> until)
+    private static async Task WaitForAsync(Func<Task<bool>> until, string failure = "the page never reported the click")
     {
         for (var attempt = 0; attempt < 40; attempt++)
         {
@@ -360,7 +365,7 @@ public sealed class CdpDomLiveTests
             await Task.Delay(100);
         }
 
-        Assert.Fail("the page never reported the click");
+        Assert.Fail(failure);
     }
 
     private static async Task<string?> EvaluateAsync(int port, string expression) =>

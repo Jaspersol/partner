@@ -232,9 +232,12 @@ public static class DesktopEndpoints
                 return Results.BadRequest(new { error = disabled });
             }
 
-            var tool = new Partner.Desktop.Tools.DesktopLaunchTool(isEnabled: () => DisabledReason(ctx) is null);
+            var tool = ctx.Desktop.LaunchTool ?? new DesktopLaunchTool(inputMode: () => ctx.Desktop.Mode);
             var result = await tool
-                .InvokeAsync(JsonSerializer.Serialize(new { target = request.Target, arguments = request.Arguments }), ct)
+                .InvokeWhenEnabledAsync(
+                    JsonSerializer.Serialize(new { target = request.Target, arguments = request.Arguments }),
+                    () => DisabledReason(ctx) is null,
+                    ct)
                 .ConfigureAwait(false);
 
             return result.Ok

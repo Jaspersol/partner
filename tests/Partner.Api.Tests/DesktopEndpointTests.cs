@@ -1,7 +1,9 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Json;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Partner.Api.Agents;
 using Partner.Api.Settings;
 using Partner.Core.Agent;
@@ -158,6 +160,61 @@ public sealed partial class ViewEndpointsTests
         Assert.True(action.GetProperty("guardPassed").GetBoolean());
         Assert.Equal("uia", action.GetProperty("method").GetString());
         Assert.True(fixture.Clicked.Wait(TimeSpan.FromSeconds(1)));
+    }
+
+    private sealed class BrowserLaunchFactAttribute : FactAttribute
+    {
+        public BrowserLaunchFactAttribute()
+        {
+            if (Environment.GetEnvironmentVariable("PARTNER_DESKTOP_LIVE") != "1")
+                Skip = "live desktop test: set PARTNER_DESKTOP_LIVE=1 to launch a headless browser";
+        }
+    }
+
+    [BrowserLaunchFact]
+    public async Task Http_launch_honors_background_mode_and_registers_the_browser_debug_port()
+    {
+        var browser = new[]
+        {
+            @"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            @"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+            @"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+            @"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        }.FirstOrDefault(File.Exists);
+        Assert.True(browser is not null, "neither Chrome nor Edge is installed on this machine");
+
+        using var settings = await _http.PutSettingsAsync(new { desktop = new { enabled = true, inputMode = "background" } });
+        settings.EnsureSuccessStatusCode();
+        var port = FreePort();
+        var profile = Path.Combine(_workspace, "launch-browser-profile");
+        using var response = await _http.PostAsJsonAsync("/api/desktop/launch", new
+        {
+            target = browser,
+            arguments = $"--headless=new --remote-debugging-port={port} --user-data-dir=\"{profile}\" "
+                + "--no-first-run --no-default-browser-check about:blank",
+        });
+        response.EnsureSuccessStatusCode();
+        var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+        var detail = body.GetProperty("detail").GetString()!;
+        var pid = Regex.Match(detail, @"pid (\d+)");
+        Assert.True(pid.Success, detail);
+
+        using var process = Process.GetProcessById(int.Parse(pid.Groups[1].Value));
+        try
+        {
+            Assert.Contains("后台启动", detail, StringComparison.Ordinal);
+            Assert.Contains($"页面调试端口 {port} 已打开", detail, StringComparison.Ordinal);
+            Assert.Equal(port, _context.Desktop.CdpPorts!.PortOf(process.Id));
+        }
+        finally
+        {
+            if (!process.HasExited)
+            {
+                process.Kill(entireProcessTree: true);
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                await process.WaitForExitAsync(timeout.Token);
+            }
+        }
     }
 
     private sealed class DesktopEndpointWindow : IDisposable

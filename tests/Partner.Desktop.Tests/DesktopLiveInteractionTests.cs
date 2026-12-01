@@ -719,21 +719,15 @@ public sealed class DesktopLiveInteractionTests
         var workspace = Directory.CreateTempSubdirectory("partner-snap-live-");
         try
         {
-            using var automation = new DesktopAutomation();
-            var observation = automation.Observe();
-            var target = observation.Entities.FirstOrDefault(entity =>
-                !entity.IsForeground && !entity.IsMinimized && entity.Rect.Width > 100);
-            var element = observation.Elements.FirstOrDefault(e => e.WindowId == target!.EntityId);
-            if (target is null || element is null)
-            {
-                // No background window with an addressable control in this session: the pure-geometry
-                // tests above carry the contract.
-                return;
-            }
+            using var host = new ButtonWindow(showWithoutActivation: true);
+            using var automation = new DesktopAutomation(isForeground: _ => false);
+            var observation = automation.Observe(elementsFor: host.HandleHex);
+            var element = Assert.Single(observation.Elements, candidate =>
+                candidate.WindowId == host.HandleHex && candidate.Name == "提交");
 
             var tool = new DesktopScreenshotTool(automation, new FileMediaStore(workspace.FullName));
             var shot = await tool.InvokeAsync(
-                $$"""{"entityId":"{{target.EntityId}}","maxDimension":4096}""");
+                $$"""{"entityId":"{{host.HandleHex}}","maxDimension":4096}""");
             Assert.True(shot.Ok, shot.Content);
 
             var mediaId = System.Text.RegularExpressions.Regex.Match(

@@ -288,11 +288,12 @@ public sealed class DesktopMutationLockTests
     [InlineData(true)]
     public async Task Clipboard_write_waiting_for_system_clipboard_honors_cancellation_and_revocation(bool revoke)
     {
+        using var window = new DesktopLiveInteractionTests.ButtonWindow(showWithoutActivation: true);
         using var release = new ManualResetEventSlim();
         var opened = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var owner = Task.Run(() =>
         {
-            var acquired = NativeMethods.OpenClipboard(0);
+            var acquired = NativeMethods.OpenClipboard(window.Handle);
             opened.SetResult(acquired);
             if (!acquired)
             {
