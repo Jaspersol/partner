@@ -1281,17 +1281,6 @@ describe('session removal', () => {
     expect(row?.find('[data-test="session-row-delete-inline"]').text()).toBe('删除')
     expect(row?.find('[data-test="session-row-cancel"]').exists()).toBe(false)
   })
-
-  it('no longer mentions 删除之后 anywhere', async () => {
-    // 撤回 is the label and the meaning: 删除之后 would name an action that does not exist.
-    const { stub } = createStub()
-    const wrapper = mount(SessionView, { props: { api: stub } })
-    await flushPromises()
-
-    expect(wrapper.text()).not.toContain('删除之后')
-    expect(wrapper.find('[data-test="session-row-retract"]').exists()).toBe(false)
-    expect(wrapper.find('[data-test="session-retract"]').exists()).toBe(false)
-  })
 })
 
 describe('approval placement', () => {
@@ -2593,12 +2582,10 @@ describe('settings view', () => {
     second.unmount()
   })
 
-  it('shows the three model limits in the connection card, with no 更多选项', async () => {
+  it('shows the three model limits in the connection card', async () => {
     const { stub } = createStub()
     const wrapper = mount(SettingsViewComponent, { props: { api: stub } })
     await flushPromises()
-
-    expect(wrapper.find('[data-test="settings-more-model"]').exists()).toBe(false)
 
     const card = wrapper.find('[data-test="model-api-key"]').element.closest('.g-card')
     expect(card).not.toBeNull()

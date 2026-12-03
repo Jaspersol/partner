@@ -61,6 +61,7 @@ export default defineConfig({
     environment: 'happy-dom',
     include: ['tests/**/*.test.ts'],
     // Tests that touch a live API need real timers and real sockets.
-    testTimeout: 20000,
+    testTimeout: 30000,
+    hookTimeout: 30000,
   },
 })

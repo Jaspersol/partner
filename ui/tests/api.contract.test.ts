@@ -17,11 +17,13 @@ import { ApiError, PartnerApi } from '../src/api'
 const repoRoot = join(process.cwd(), '..')
 
 /**
- * Finds the newest built API across Debug and Release; the framework folder name changes with the TFM.
+ * Uses the configuration built by CI when specified, or the newest local build otherwise.
  */
 function findApiExecutable(): string {
   const binRoot = join(repoRoot, 'src', 'Partner.Api', 'bin')
-  const candidates = ['Debug', 'Release']
+  const configuration = process.env.PARTNER_API_TEST_CONFIGURATION
+  const configurations = configuration ? [configuration] : ['Debug', 'Release']
+  const candidates = configurations
     .map((configuration) => join(binRoot, configuration))
     .filter((root) => existsSync(root))
     .flatMap((root) =>

@@ -31,13 +31,11 @@ jobs:
     runs-on: windows-latest
     permissions:
       contents: read
-    # The whole job took ~14 minutes on a warm cache, nearly half of it the installer build. 60 leaves room for
-    # a cold cargo cache without letting a hung step (the smoke run waits on child processes) hold the runner.
     outputs:
       tag: ${{ steps.target.outputs.tag }}
       commit: ${{ steps.target.outputs.commit }}
       manifest_hash: ${{ steps.stage.outputs.manifest_hash }}
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
@@ -84,66 +82,17 @@ jobs:
         with:
           workspaces: src-tauri -> target
 
-      - name: Repo contracts
-        run: |
-          node scripts/check-docs.mjs
-          node scripts/check-css-names.mjs
-
-      # The engine URLs and SHA-256 are frozen constants in EnginePackage.cs, and nothing regenerates them at
-      # build time any more, so this is what catches a bad pin before it ships: it compares the constants with
-      # the digests GitHub stores for the published release. Read-only, no downloads.
-      - name: Engine pins
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: node scripts/check-engine-pins.mjs
-
-      - name: Frontend dependencies
-        run: npm --prefix ui ci
-
-      # Live2D's Core and any model are user-supplied and must stay out of the tree. `.gitignore` is the habit;
-      # this is the guarantee — a tracked `.moc3`, Core script or `model3.json` fails the build before the
-      # frontend is packaged.
-      - name: Live2D assets are untracked
-        shell: bash
-        run: |
-          tracked=$(git ls-files '*.moc3' '*live2dcubismcore*' '*.model3.json')
-          if [ -n "$tracked" ]; then
-            echo "Live2D binaries must not be tracked:" >&2
-            echo "$tracked" >&2
-            exit 1
-          fi
-
       - name: Version from the tag
         if: steps.target.outputs.tag != ''
         env:
           TARGET_TAG: ${{ steps.target.outputs.tag }}
         run: node scripts/set-version.mjs "$env:TARGET_TAG"
 
-      - name: Build
-        run: dotnet build Partner.sln -c Release --nologo
-
-      - name: Unit tests
-        run: dotnet test --nologo -c Release --no-build
-
-      - name: Frontend unit and contract tests
-        run: npm --prefix ui run test
-
-      - name: Smoke and capability baseline
-        run: dotnet run --project src/Partner.Smoke -c Release --no-build -- --verify-baseline capabilities/manifest.baseline.json
-
-      - name: Publish the API sidecar
-        run: dotnet publish src/Partner.Api -c Release -r win-x64 --self-contained true -o src/Partner.Api/bin/Release/net10.0/win-x64/publish -v q --nologo
-
-      # PARTNER_PET defaults to enabled for both the shell and frontend.
-      - name: Build the installer
-        run: npm --prefix ui exec tauri build
-
-      # The licence notice is an obligation on the shipped JavaScript, so it is checked on what the build emitted,
-      # not on the source: every chunk that bundles the Cubism Framework must carry Live2D's copyright line. A
-      # source-only test cannot see chunking.
-      - name: Live2D notice in the built bundle
-        run: node scripts/check-live2d-bundle.mjs
+      - name: Release checks and installer
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci.sh --release
 
       - name: Stage and attest artifacts
         id: stage

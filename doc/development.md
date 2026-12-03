@@ -21,11 +21,13 @@
 ## 全量检查
 
 ```bash
-bash scripts/ci.sh               # 文档引用 → CSS → 编译 → 单测 → smoke + 能力门禁 → 前端 → 壳
-SKIP_SHELL=1 bash scripts/ci.sh  # 跳过桌面壳编译
+bash scripts/ci.sh               # 运行 PR 的两组检查，包括 Rust 和关闭桌宠的构建
+SKIP_SHELL=1 bash scripts/ci.sh  # 只运行 PR 的 test 作业
+bash scripts/ci.sh --shell      # 只运行 PR 的 shell 作业
+bash scripts/ci.sh --release    # 运行发版检查并在本地构建安装包
 ```
 
-只能在 Windows 上执行。
+在 Windows 上使用 Git Bash 运行。`--release` 会用已登录的 `gh` 校验 GitHub 上的引擎归档，并用当前检出版本构建安装包。GitHub Actions 负责标签版本写入、产物上传和发布。
 
 ## 分层命令
 

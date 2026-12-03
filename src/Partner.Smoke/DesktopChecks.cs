@@ -624,19 +624,26 @@ internal static partial class Program
 
         // Waiting is one call with a deadline instead of the observe-observe loop. The wait for a control
         // that is already there answers at once with a fresh id (a real aimed walk, read-only).
+        using (var waitWindow = OwnedWindow.Create("Partner smoke wait", showWithoutActivating: true, addButton: true))
         using (var waitAutomation = new DesktopAutomation())
         {
-            var observation = waitAutomation.Observe();
-            var target = observation.Entities.FirstOrDefault(entity => !entity.IsMinimized);
-            var element = observation.Elements.FirstOrDefault(candidate => candidate.WindowId == target!.EntityId);
-            if (target is not null && element is not null)
+            const string check = "desktop: a wait for a control that is already there answers at once with the new id";
+            var entityId = waitWindow.Handle.ToString("x");
+            var observation = waitAutomation.Observe(elementsFor: entityId);
+            var element = observation.Elements.FirstOrDefault(candidate =>
+                candidate.WindowId == entityId && candidate.Name == "Smoke button");
+            if (element is null)
+            {
+                Check(check, false, waitWindow.Failure ?? "the owned window's button was not observed");
+            }
+            else
             {
                 var waitTool = new DesktopWaitTool(waitAutomation);
                 var found = await waitTool.InvokeAsync($$"""
-                    {"kind":"element","entityId":"{{target.EntityId}}","elementId":"{{element.ElementId}}"}
+                    {"kind":"element","entityId":"{{entityId}}","elementId":"{{element.ElementId}}"}
                     """);
 
-                Check("desktop: a wait for a control that is already there answers at once with the new id",
+                Check(check,
                     found.Ok && found.Content.Contains("控件已出现", StringComparison.Ordinal)
                         && found.Content.Contains("desktop_act 可直接用", StringComparison.Ordinal),
                     found.Content[..Math.Min(70, found.Content.Length)]);

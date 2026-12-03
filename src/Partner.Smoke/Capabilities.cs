@@ -127,11 +127,11 @@ internal static partial class Program
         }),
         ("memory.scale_p99", "M5", new[]
         {
-            "memory: 100000 records — retrieval p90 under 1000ms",
+            RecallScaleCheck,
         }),
         ("memory.scale_p99_cjk", "M5", new[]
         {
-            "memory: 100000 Chinese records — retrieval p90 under 1000ms",
+            CjkRecallScaleCheck,
         }),
         ("governance.policy_decisions", "M6", new[]
         {

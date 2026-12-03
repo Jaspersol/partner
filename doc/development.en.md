@@ -21,11 +21,13 @@ The tool `decision` in `GET /api/consumer` is one of `deny`, `allow`, `ask` or `
 ## Full check
 
 ```bash
-bash scripts/ci.sh               # doc references → CSS → build → unit tests → smoke + capability gate → frontend → shell
-SKIP_SHELL=1 bash scripts/ci.sh  # skip the shell build
+bash scripts/ci.sh               # both PR jobs, including Rust and the pet-disabled build
+SKIP_SHELL=1 bash scripts/ci.sh  # PR test job only
+bash scripts/ci.sh --shell      # PR shell job only
+bash scripts/ci.sh --release    # release checks and a local installer build
 ```
 
-Run this on Windows only.
+Run these commands in Git Bash on Windows. `--release` uses an authenticated `gh` to verify engine archives on GitHub and builds the installer from the current checkout. GitHub Actions applies the tag version, uploads artifacts, and publishes the release.
 
 ## Per-layer commands
 

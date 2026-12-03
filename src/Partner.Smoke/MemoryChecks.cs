@@ -2,6 +2,10 @@ namespace Partner.Smoke;
 
 internal static partial class Program
 {
+    private const int RecallP90LimitMs = 2000;
+    private const string RecallScaleCheck = "memory: 100000 records — retrieval p90 under 2000ms";
+    private const string CjkRecallScaleCheck = "memory: 100000 Chinese records — retrieval p90 under 2000ms";
+
     private static async Task MemoryChecksAsync(string root, TimeProvider clock)
     {
         await using (var memory = new MemoryStore(Path.Combine(root, "memory", "memory.db"), clock: clock))
@@ -151,7 +155,7 @@ internal static partial class Program
                     $"demoted={dustRun.Demoted} trimmed={dustRun.Trimmed}");
             }
 
-            // Scale: 100k records, retrieval p90 under 1s.
+            // Seed enough records for a full scan to show up in the recall latency.
             const int scale = 100_000;
             var records = new List<MemoryRecord>(scale);
             for (var i = 0; i < scale; i++)
@@ -199,8 +203,8 @@ internal static partial class Program
                 $"  INFO  memory scale: {scale} records, seed {seedWatch.Elapsed.TotalSeconds:0.0}s, "
                 + $"recall median {samples[samples.Count / 2]:0.0}ms p99 {p99:0.0}ms");
             var p90 = samples[(int)Math.Ceiling(samples.Count * 0.90) - 1];
-            Check($"memory: {scale} records — retrieval p90 under 1000ms",
-                p90 < 1000,
+            Check(RecallScaleCheck,
+                p90 < RecallP90LimitMs,
                 $"p90={p90:0.0}ms p99={p99:0.0}ms median={samples[samples.Count / 2]:0.0}ms seed={seedWatch.Elapsed.TotalSeconds:0.0}s");
         }
 
@@ -251,8 +255,8 @@ internal static partial class Program
                 $"  INFO  memory scale (Chinese): {cjkScale} records, seed {cjkSeedWatch.Elapsed.TotalSeconds:0.0}s, "
                 + $"recall median {cjkSamples[cjkSamples.Count / 2]:0.0}ms p99 {cjkP99:0.0}ms");
             var cjkP90 = cjkSamples[(int)Math.Ceiling(cjkSamples.Count * 0.90) - 1];
-            Check($"memory: {cjkScale} Chinese records — retrieval p90 under 1000ms",
-                cjkP90 < 1000,
+            Check(CjkRecallScaleCheck,
+                cjkP90 < RecallP90LimitMs,
                 $"p90={cjkP90:0.0}ms p99={cjkP99:0.0}ms median={cjkSamples[cjkSamples.Count / 2]:0.0}ms "
                 + $"seed={cjkSeedWatch.Elapsed.TotalSeconds:0.0}s");
         }

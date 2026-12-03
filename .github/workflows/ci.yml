@@ -19,7 +19,7 @@ concurrency:
 jobs:
   test:
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
@@ -45,7 +45,7 @@ jobs:
 
   shell:
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
         with:
@@ -62,19 +62,6 @@ jobs:
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
-      - run: npm --prefix ui ci
-      - run: dotnet publish src/Partner.Api -c Release -r win-x64 --self-contained true -o src/Partner.Api/bin/Release/net10.0/win-x64/publish -v q --nologo
-      - run: npm --prefix ui run build
-      - run: cargo test --manifest-path src-tauri/Cargo.toml
-      - name: Build and check pet-disabled frontend
-        env:
-          PARTNER_PET: '0'
-        run: |
-          npm --prefix ui run build
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node scripts/check-live2d-bundle.mjs
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Compile pet-disabled shell
-        env:
-          PARTNER_PET: '0'
-        run: cargo build --manifest-path src-tauri/Cargo.toml
+      - name: Rust tests and desktop build variants
+        shell: bash
+        run: bash scripts/ci.sh --shell

@@ -21,11 +21,13 @@
 ## 完整檢查
 
 ```bash
-bash scripts/ci.sh               # 文件引用 → CSS → 編譯 → 單元測試 → smoke + 能力門檻 → 前端 → 殼
-SKIP_SHELL=1 bash scripts/ci.sh  # 跳過桌面殼編譯
+bash scripts/ci.sh               # 執行 PR 的兩組檢查，包括 Rust 和關閉桌寵的建置
+SKIP_SHELL=1 bash scripts/ci.sh  # 只執行 PR 的 test 作業
+bash scripts/ci.sh --shell      # 只執行 PR 的 shell 作業
+bash scripts/ci.sh --release    # 執行發版檢查並在本機建置安裝程式
 ```
 
-只能在 Windows 上執行。
+在 Windows 上使用 Git Bash 執行。`--release` 會用已登入的 `gh` 驗證 GitHub 上的引擎封存檔，並以目前簽出的版本建置安裝程式。GitHub Actions 負責寫入標籤版本、上傳產物和發佈版本。
 
 ## 分層指令
 

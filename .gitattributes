@@ -4,6 +4,7 @@
 # Visual Studio rewrites .sln with CRLF and would otherwise show a whole-file diff.
 *.sln text eol=crlf
 *.csproj text eol=crlf
+*.sh text eol=lf
 
 # Binary assets must never be normalised.
 *.png binary

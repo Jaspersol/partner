@@ -84,33 +84,6 @@ public sealed class DesktopWaitToolTests
     }
 
     [Fact]
-    public async Task An_element_that_is_already_there_comes_back_at_once()
-    {
-        // The common case after P0: the model already saw the button, acted, and the post picture showed
-        // the result. A wait for the element should not spend a new walk on hesitation — one aimed walk,
-        // answered with the fresh id.
-        using var automation = new DesktopAutomation();
-        var observation = automation.Observe();
-        var target = observation.Entities.First(entity => !entity.IsMinimized);
-        var element = observation.Elements.FirstOrDefault(e => e.WindowId == target.EntityId);
-        if (element is null)
-        {
-            // A desktop session whose windows exposed no UIA elements at all (busy machine, elevated
-            // apps): the run cannot manufacture one, and the smoke carries this check read-only.
-            return;
-        }
-
-        var tool = new DesktopWaitTool(automation);
-        var result = await tool.InvokeAsync($$"""
-            {"kind":"element","entityId":"{{target.EntityId}}","elementId":"{{element.ElementId}}"}
-            """);
-
-        Assert.True(result.Ok, result.Content);
-        Assert.Contains("控件已出现", result.Content, StringComparison.Ordinal);
-        Assert.Contains("desktop_act 可直接用新 elementId", result.Content, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public async Task A_window_that_never_exists_times_out_with_the_candidates_named()
     {
         using var automation = new DesktopAutomation();
