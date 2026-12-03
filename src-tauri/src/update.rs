@@ -1,7 +1,7 @@
 use super::*;
 /// `/UPDATE` installs over the previous version instead of running its uninstaller, whose page defaults to
-/// uninstalling first; `/P` skips that page and the directory page, so the recorded install directory is reused.
-const UPDATE_ARGS: [&str; 2] = ["/UPDATE", "/P"];
+/// uninstalling first; `/P` reuses the recorded install directory, and `/R` starts the app after installation succeeds.
+const UPDATE_ARGS: [&str; 3] = ["/UPDATE", "/P", "/R"];
 
 /// The installer command, kept separate so the switches are a value a test can read.
 pub(crate) fn installer_command(installer: &Path) -> Command {

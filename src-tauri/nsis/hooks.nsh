@@ -15,3 +15,14 @@
   CreateDirectory "$INSTDIR\engines\tts"
   CreateDirectory "$INSTDIR\engines\kws-asr"
 !macroend
+
+; Older shells pass only /UPDATE /P. Enable Tauri's .onInstSuccess relaunch for those updates too.
+!macro NSIS_HOOK_POSTINSTALL
+  ${If} $UpdateMode = 1
+  ${AndIf} $PassiveMode = 1
+    ${GetOptions} $CMDLINE "/R" $R0
+    ${If} ${Errors}
+      StrCpy $CMDLINE "$CMDLINE /R"
+    ${EndIf}
+  ${EndIf}
+!macroend

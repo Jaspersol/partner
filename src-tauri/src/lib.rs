@@ -245,16 +245,16 @@ fn app_data_dir() -> Option<PathBuf> {
 mod tests {
     use super::*;
 
-    /// An update installs over the previous version; it never runs the installer's uninstall step.
+    /// An update installs over the previous version and launches the app after success.
     #[test]
-    fn an_update_runs_the_installer_in_update_mode() {
+    fn an_update_requests_an_in_place_install_and_restart() {
         let command = installer_command(Path::new("C:/installs/partner-setup.exe"));
         let args: Vec<String> = command
             .get_args()
             .map(|argument| argument.to_string_lossy().into_owned())
             .collect();
 
-        assert_eq!(args, ["/UPDATE", "/P"]);
+        assert_eq!(args, ["/UPDATE", "/P", "/R"]);
     }
 
     fn scratch(name: &str) -> PathBuf {
