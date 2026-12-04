@@ -20,6 +20,9 @@ const en: Record<string, string> = {
   'nav.resize': 'Resize sidebar',
 
   'app.unsavedLeave': 'This page has unsaved changes. Leaving now will discard them. Continue?',
+  'app.unsavedTitle': 'Discard unsaved changes?',
+  'app.unsavedStay': 'Stay here',
+  'app.unsavedDiscard': 'Discard and leave',
   'app.connecting': 'Connecting…',
   'app.tokenInvalid': 'Your access token has expired (401). Restart the app to get a new one.',
   'app.cannotConnect': 'Cannot connect to the local service. Make sure the Partner API is running.',
@@ -101,8 +104,8 @@ const en: Record<string, string> = {
   'settings.general.updateDesktopOnly': 'Updates are available in the desktop app only.',
   'settings.appearance.theme': 'Theme',
   'settings.appearance.themeHint': 'You can also change the theme from the top bar.',
-  'settings.appearance.reduce': 'Reduce transparency',
-  'settings.appearance.reduceHint': 'Turns off frosted-glass blur to improve clarity and reduce resource use. Also applies when Windows reduces transparency.',
+  'settings.appearance.glass': 'Frosted glass',
+  'settings.appearance.glassHint': 'Adds translucent blur to interface layers. Off by default for clearer hierarchy and lower resource use.',
   'nav.services': 'Memory Services',
 
   // Desktop pet. Keys are the Chinese source text, like the other panels.

@@ -590,6 +590,13 @@ defineExpose({ focus, restore })
   grid-template-columns: minmax(0, 1fr);
   gap: var(--space-1);
   padding: var(--space-3) var(--space-3) var(--space-2);
+  transition: box-shadow var(--motion-fast) var(--ease);
+  /* The focused dock lifts. Light darkens around it; dark has no black to darken, so it brightens instead.
+
+     The lift is one custom property per theme rather than the whole `box-shadow` written three times (light,
+     dark via the OS, dark chosen): a shadow is two offsets and a colour, and repeating the declaration meant the
+     three copies had to be edited together forever. `--dock-lift` is set once here and read once below. */
+  --dock-lift: var(--shadow-4);
 }
 
 .attachments {
@@ -703,31 +710,8 @@ defineExpose({ focus, restore })
   box-shadow: none;
 }
 
-.dock {
-  transition: box-shadow var(--motion-fast) var(--ease);
-}
-
 .dock.g-float:has(textarea:focus) {
-  box-shadow:
-    var(--glass-hi),
-    0 2px 6px rgb(0 0 0 / 7%),
-    0 12px 32px rgb(0 0 0 / 10%);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme='light']) .dock.g-float:has(textarea:focus) {
-    box-shadow:
-      var(--glass-hi),
-      0 0 0 1px rgb(255 255 255 / 6%),
-      0 10px 30px rgb(255 255 255 / 7%);
-  }
-}
-
-:root[data-theme='dark'] .dock.g-float:has(textarea:focus) {
-  box-shadow:
-    var(--glass-hi),
-    0 0 0 1px rgb(255 255 255 / 6%),
-    0 10px 30px rgb(255 255 255 / 7%);
+  box-shadow: var(--dock-lift);
 }
 
 .input-hint {
@@ -740,6 +724,21 @@ defineExpose({ focus, restore })
   display: flex;
   align-items: center;
   gap: var(--space-2);
+}
+
+/* The tools stay one row for as long as they fit — the choice they carry is read at the moment of sending, and
+   a second row pushes the box up. Below that they wrap instead of overflowing: at a narrow width the model
+   name gives way first, because it is the only item that is a label rather than a control, and it is still
+   reachable through its title. */
+.composer-tools {
+  flex-wrap: wrap;
+  row-gap: var(--space-1);
+}
+
+@container body (max-width: 40rem) {
+  .model {
+    display: none;
+  }
 }
 
 .attach {
@@ -793,15 +792,15 @@ defineExpose({ focus, restore })
 
 .pill:hover:not(:disabled),
 .pill[aria-expanded='true'] {
-  background: var(--accent-soft);
-  color: var(--accent-pressed);
+  background: var(--selected);
+  color: var(--accent-text);
 }
 
 .picker-pop {
   position: absolute;
   inset-block-end: calc(100% + var(--space-2));
   inset-inline-start: 0;
-  z-index: 25;
+  z-index: var(--layer-popover);
   inline-size: min(26rem, 80vw);
   padding: var(--space-4) var(--space-5) var(--space-3);
   display: grid;

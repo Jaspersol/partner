@@ -20,6 +20,8 @@ const form = ref<McpSettings>({ enabled: false, servers: [], allowedTools: [] })
 const baseline = ref<RuntimeSettings | null>(null)
 const error = ref('')
 const notice = ref('')
+/** Whether the first read has come back; before that, "no servers" would be a confident wrong answer. */
+const loaded = ref(false)
 
 /** The form as last stored, so "changed" is a comparison and not a flag some handler remembered to set. */
 const stored = ref<string | null>(null)
@@ -116,6 +118,7 @@ async function refresh() {
   error.value = ''
   try {
     adopt(await props.api.settings())
+    loaded.value = true
   } catch (failure) {
     error.value = String(failure)
   }
@@ -188,7 +191,12 @@ defineExpose({ refresh, hasUnsavedChanges })
         </p>
 
         <div class="servers" :class="{ 'is-off': !form.enabled }">
-          <p v-if="form.servers.length === 0" class="empty" data-test="mcp-empty">{{ t('还没有服务。添加一个，助手才有东西可用。') }}</p>
+          <div v-if="!loaded" class="skeleton-stack" aria-hidden="true">
+            <div class="skeleton-line" />
+            <div class="skeleton-line" />
+            <div class="skeleton-line" />
+          </div>
+          <p v-else-if="form.servers.length === 0" class="empty" data-test="mcp-empty">{{ t('还没有服务。添加一个，助手才有东西可用。') }}</p>
 
           <section v-for="(server, index) in form.servers" :key="index" class="server g-glass" data-test="mcp-server">
             <header class="server-head">
@@ -421,8 +429,8 @@ defineExpose({ refresh, hasUnsavedChanges })
 }
 
 .server-head .danger:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--error) 12%, transparent);
-  color: var(--error);
+  background: var(--error-bg);
+  color: var(--error-text);
 }
 
 .server-body {
@@ -432,7 +440,7 @@ defineExpose({ refresh, hasUnsavedChanges })
 .field-error {
   margin: 0;
   padding-block-end: var(--space-2);
-  color: var(--error);
+  color: var(--error-text);
   font-size: var(--fs-meta);
   text-align: end;
 }

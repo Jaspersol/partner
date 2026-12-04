@@ -278,7 +278,7 @@ describe('app shell', () => {
     const wrapper = mount(App)
     await flushPromises()
 
-    const active = () => wrapper.find('.nav li.active').text()
+    const active = () => wrapper.find('.nav-link.active').text()
 
     window.dispatchEvent(new KeyboardEvent('keydown', { key: '2' }))
     await flushPromises()
@@ -312,7 +312,7 @@ describe('app shell', () => {
     const wrapper = mount(App)
     await flushPromises()
 
-    const active = () => wrapper.find('.nav li.active').text()
+    const active = () => wrapper.find('.nav-link.active').text()
     const before = active()
 
     for (const key of ['w', 't', 'r', '1']) {
@@ -323,6 +323,42 @@ describe('app shell', () => {
 
     await flushPromises()
     expect(active()).toBe(before)
+  })
+
+  it('asks in its own dialog before a view switch throws edits away', async () => {
+    // The views are `v-if`, so leaving one destroys it; a page of edits would vanish on a stray click. The
+    // question is the app's own modal rather than `window.confirm`, which blocks the webview and cannot be
+    // driven here at all.
+    const confirm = vi.fn(() => true)
+    vi.stubGlobal('confirm', confirm)
+
+    const wrapper = mount(App)
+    await flushPromises()
+
+    await wrapper.get('[data-test="tab-设置"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-test="model-base-url"]').setValue('http://127.0.0.1:9999')
+    await flushPromises()
+
+    // Backing out keeps the page and its edit.
+    await wrapper.get('[data-test="tab-记忆"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.nav-link.active').text()).toContain('设置')
+    expect(wrapper.get('[data-test="unsaved-leave"]').text()).toContain('未保存')
+    await wrapper.get('[data-test="unsaved-leave-cancel"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.nav-link.active').text()).toContain('设置')
+    expect(wrapper.get<HTMLInputElement>('[data-test="model-base-url"]').element.value).toBe('http://127.0.0.1:9999')
+
+    // Going through with it leaves, and the answer came from the dialog rather than the browser's.
+    await wrapper.get('[data-test="tab-记忆"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-test="unsaved-leave-confirm"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.nav-link.active').text()).toContain('记忆')
+    expect(confirm).not.toHaveBeenCalled()
+
+    vi.unstubAllGlobals()
   })
 
   it('takes Ctrl+K and Ctrl+B, and says so on the controls they belong to', async () => {

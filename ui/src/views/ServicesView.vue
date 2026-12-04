@@ -44,6 +44,17 @@ const error = ref('')
 const notice = ref('')
 const attempted = ref(false)
 
+/**
+ * Whether the first read has come back.
+ *
+ * <para>
+ * Until it has, "no services" is not an answer — it is the absence of one. Rendering the empty state straight
+ * away tells a reader who arrived during the first few hundred milliseconds that they have no services, which
+ * is a confident wrong answer (and one they cannot tell apart from a failed read).
+ * </para>
+ */
+const loaded = ref(false)
+
 /** A plaintext token, shown once after create/rotate and nowhere else. */
 const revealed = ref<{ name: string; token: string } | null>(null)
 
@@ -138,6 +149,7 @@ async function refresh() {
   try {
     const list = await props.api.listServices()
     items.value = Array.isArray(list) ? list.map(toCard) : []
+    loaded.value = true
   } catch (failure) {
     error.value = String(failure)
   }
@@ -336,7 +348,12 @@ defineExpose({ refresh, hasUnsavedChanges })
         </p>
 
         <div class="svc-list">
-          <p v-if="items.length === 0" class="empty" data-test="services-empty">
+          <div v-if="!loaded" class="skeleton-stack" aria-hidden="true">
+            <div class="skeleton-line" />
+            <div class="skeleton-line" />
+            <div class="skeleton-line" />
+          </div>
+          <p v-else-if="items.length === 0" class="empty" data-test="services-empty">
             {{ t('还没有对外服务，添加一个来对外提供记忆能力。') }}
           </p>
 
@@ -612,7 +629,7 @@ defineExpose({ refresh, hasUnsavedChanges })
 }
 
 .svc-error-text {
-  color: var(--danger, #c0392b);
+  color: var(--error);
 }
 
 .svc-link {

@@ -136,6 +136,22 @@ const revisionRows = computed(() =>
   revisions.value.map((revision) => ({ at: revision.at, actor: revision.actor, body: revision.after })),
 )
 
+/**
+ * A revision's timestamp in the reader's own time zone and format.
+ *
+ * <para>
+ * It used to be `at.slice(0, 16).replace('T', ' ')`, which is the server's UTC string with its tail cut off:
+ * a revision made at 09:00 local read as 01:00, and the format was fixed to one locale whatever the reader
+ * picked. An unparseable value is shown verbatim rather than blanked — it is still the only clue to which
+ * revision this is.
+ * </para>
+ */
+function localStamp(at: string): string {
+  const date = new Date(at)
+  if (Number.isNaN(date.getTime())) return at
+  return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(date)
+}
+
 const note = computed(() => {
   const row = selected.value
   if (!row || row.supersededBy === null) {
@@ -571,7 +587,7 @@ defineExpose({ refresh, focusSearch, collapseInspector })
         <ul class="revisions" data-test="memory-revisions">
           <li v-for="(revision, index) in revisionRows" :key="index">
             <div class="meta">
-              {{ revision.at.slice(0, 16).replace('T', ' ') }}<span v-if="revision.actor"> · {{ revision.actor }}</span>
+              <time :datetime="revision.at">{{ localStamp(revision.at) }}</time><span v-if="revision.actor"> · {{ revision.actor }}</span>
             </div>
             <div class="break">{{ revision.body }}</div>
             <button class="ghost" data-test="memory-revision-restore" @click="draft = revision.body">{{ t('恢复这一版') }}</button>

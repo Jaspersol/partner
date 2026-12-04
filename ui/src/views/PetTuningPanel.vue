@@ -127,7 +127,7 @@ async function refreshDiagnostics() {
 </template>
 
 <style scoped>
-.g-card { background: var(--glass-1); border: 1px solid var(--glass-edge); border-radius: var(--radius-md); box-shadow: var(--glass-hi), var(--shadow-1); padding: var(--space-2) var(--space-5) var(--space-3); min-inline-size: 0; }
+.g-card { background: var(--glass-1); border: 1px solid var(--glass-edge); border-radius: var(--radius-md); box-shadow: var(--shadow-1); padding: var(--space-2) var(--space-5) var(--space-3); min-inline-size: 0; }
 .g-card-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); min-block-size: 3rem; padding-block-start: var(--space-1); }
 .g-card-head h3 { font-size: 0.8125rem; color: var(--text-2); }
 .tuning-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-block: var(--space-2); }

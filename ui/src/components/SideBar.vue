@@ -5,6 +5,7 @@ import { remSize } from '../narrow'
 import { isActivationKey, rovingTarget } from '../rovingFocus'
 import { t } from '../i18n'
 import Icon from './Icon.vue'
+import logo from '../../../src-tauri/icons/64x64.png'
 
 export interface NavItem {
   key: string
@@ -123,7 +124,7 @@ function choose(index: number): void {
 <template>
   <nav
     :id="sidebarId"
-    class="sidebar g-float"
+    class="sidebar g-glass"
     :class="{ 'is-collapsed': collapsed }"
     :style="{ inlineSize: collapsed ? undefined : `${width}rem` }"
     data-test="sidebar"
@@ -139,8 +140,9 @@ function choose(index: number): void {
         :title="t('{t}（Ctrl+B）', { t: collapsed ? t('nav.expand') : t('nav.collapse') })"
         @click="emit('update:collapsed', !collapsed)"
       >
-        <Icon name="panel-left" :size="18" />
+        <img :src="logo" class="brand-logo" alt="" />
       </button>
+      <img v-else :src="logo" class="brand-logo" alt="" />
       <span class="brand-name" aria-hidden="true">Partner</span>
     </div>
 
@@ -148,18 +150,29 @@ function choose(index: number): void {
       <li
         v-for="(item, index) in items"
         :key="item.key"
-        :class="{ active: item.key === active }"
-        :data-test="`tab-${item.testId ?? item.label}`"
-        :data-row="index"
-        :title="item.label"
-        :tabindex="index === focusIndex ? 0 : -1"
-        :aria-current="item.key === active ? 'true' : undefined"
-        @click="choose(index)"
-        @focus="focusIndex = index"
-        @keydown="onKeydown($event, index)"
       >
-        <span class="icon"><Icon :name="item.icon" :size="18" /></span>
-        <span class="nav-label">{{ item.label }}</span>
+        <!--
+          A link, not a `<li>` with a click handler. A row that navigates is a link to assistive technology, and
+          the difference is not cosmetic: a plain list item is announced as static text, so nothing tells a
+          screen-reader reader that it can be activated, and `aria-current="page"` is what says which view they
+          are on. The href is a real fragment, so it also survives being opened in a new window.
+        -->
+        <a
+          class="nav-link"
+          :class="{ active: item.key === active }"
+          :href="`#${item.key}`"
+          :data-test="`tab-${item.testId ?? item.label}`"
+          :data-row="index"
+          :title="item.label"
+          :tabindex="index === focusIndex ? 0 : -1"
+          :aria-current="item.key === active ? 'page' : undefined"
+          @click.prevent="choose(index)"
+          @focus="focusIndex = index"
+          @keydown="onKeydown($event, index)"
+        >
+          <span class="icon"><Icon :name="item.icon" :size="18" /></span>
+          <span class="nav-label">{{ item.label }}</span>
+        </a>
       </li>
     </ul>
 
@@ -195,8 +208,8 @@ function choose(index: number): void {
   min-inline-size: 0;
   min-block-size: 0;
   border-radius: var(--radius-md);
-  box-shadow: var(--glass-hi), var(--shadow-1);
-  z-index: 12;
+  box-shadow: var(--shadow-1);
+  z-index: var(--layer-sidebar);
 }
 
 .brand {
@@ -210,11 +223,20 @@ function choose(index: number): void {
 
 .brand-toggle {
   flex: none;
-  background: color-mix(in srgb, var(--text) 5%, transparent);
+  background: var(--surface-2);
   inline-size: 2.25rem;
   min-block-size: 2.25rem;
   padding: 0;
   border-radius: var(--radius-sm);
+}
+
+.brand-logo {
+  display: block;
+  flex: none;
+  inline-size: 1.75rem;
+  block-size: 1.75rem;
+  border-radius: var(--radius-sm);
+  object-fit: contain;
 }
 
 .brand-name {
@@ -233,28 +255,38 @@ function choose(index: number): void {
 
 .nav > li {
   display: flex;
+  min-inline-size: 0;
+}
+
+/* The row itself is the link, so the whole hit target navigates rather than only the text inside it. */
+.nav-link {
+  display: flex;
   align-items: center;
   gap: var(--space-3);
+  flex: 1;
+  min-inline-size: 0;
   min-block-size: 2.5rem;
   padding: 0 var(--space-3);
   border-radius: var(--radius-sm);
   color: var(--text-2);
+  text-decoration: none;
   /* A row the reader cannot name is not navigable by sight, and the rail is six rows tall. */
   white-space: nowrap;
   overflow: hidden;
   cursor: pointer;
 }
 
-.nav > li:hover {
+.nav-link:hover {
   background: var(--surface-2);
   color: var(--text);
 }
 
 /* Selection is a soft filled pill: the page you are on, not a bar pointing at it. */
-.nav > li.active {
-  background: var(--accent-soft);
-  color: var(--accent-pressed);
+.nav-link.active {
+  background: var(--selected);
+  color: var(--accent-text);
   font-weight: 500;
+  box-shadow: inset 2px 0 0 var(--accent);
 }
 
 .icon {
@@ -307,7 +339,7 @@ function choose(index: number): void {
   inline-size: 100%;
 }
 
-.sidebar.is-collapsed .nav > li {
+.sidebar.is-collapsed .nav-link {
   justify-content: center;
   padding-inline: 0;
 }

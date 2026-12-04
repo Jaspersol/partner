@@ -106,7 +106,7 @@ const argsPretty = computed(() => {
    conflating them would leave a failed search indistinguishable from a successful terminal command. */
 .tool[data-status='failed'] {
   --tool-accent: var(--error);
-  border-color: color-mix(in srgb, var(--error) 40%, transparent);
+  border-color: var(--error-border);
 }
 
 .tool[data-tool-family='shell'] {
@@ -220,7 +220,7 @@ summary::-webkit-details-marker {
 }
 
 .status.unconfirmed, .status.timeout {
-  color: var(--warning, var(--text));
+  color: var(--warn);
 }
 
 .unconfirmed-note {

@@ -18,6 +18,43 @@ const emit = defineEmits<{ close: [] }>()
 const panel = ref<HTMLElement | null>(null)
 let opener: HTMLElement | null = null
 
+/**
+ * Keeps Tab inside the panel while it is open.
+ *
+ * <para>
+ * A drawer is a `role="dialog"` laid over a list that is still in the document and still focusable, so without
+ * this a keyboard reader tabs straight out of the panel into rows they cannot see — the drawer is not modal in
+ * the browser's sense (it is an overlay inside the page, not a `showModal()` dialog), so nothing else stops
+ * them. Focus wraps at both ends rather than escaping.
+ * </para>
+ */
+function onTab(event: KeyboardEvent): void {
+  if (event.key !== 'Tab' || panel.value === null) return
+
+  const focusable = [...panel.value.querySelectorAll<HTMLElement>(
+    'a[href], button:not(:disabled), textarea:not(:disabled), input:not(:disabled), select:not(:disabled), [tabindex]:not([tabindex="-1"])',
+  )].filter((node) => !node.closest('[hidden], [inert], details:not([open]) > :not(summary)'))
+
+  if (focusable.length === 0) {
+    event.preventDefault()
+    panel.value.focus()
+    return
+  }
+
+  const first = focusable[0]
+  const last = focusable[focusable.length - 1]
+  const active = document.activeElement
+
+  if (event.shiftKey && (active === first || active === panel.value)) {
+    event.preventDefault()
+    last?.focus()
+  }
+  else if (!event.shiftKey && active === last) {
+    event.preventDefault()
+    first?.focus()
+  }
+}
+
 watch(
   () => props.open,
   async (open) => {
@@ -44,9 +81,11 @@ watch(
         class="drawer g-float"
         :class="{ 'is-wide': wide }"
         role="dialog"
+        aria-modal="true"
         :aria-label="title"
         tabindex="-1"
         @keydown.escape.stop="emit('close')"
+        @keydown.tab="onTab"
       >
         <header class="drawer-head">
           <h2>{{ title }}</h2>
@@ -65,13 +104,13 @@ watch(
 .drawer-layer {
   position: absolute;
   inset: 0;
-  z-index: 40;
+  z-index: var(--layer-overlay);
 }
 
 .drawer-scrim {
   position: absolute;
   inset: 0;
-  background: rgb(0 0 0 / 0.18);
+  background: var(--scrim);
 }
 
 .drawer {
@@ -82,6 +121,7 @@ watch(
   display: flex;
   flex-direction: column;
   inline-size: min(28rem, calc(100% - var(--space-5)));
+  box-shadow: var(--shadow-5);
 }
 
 .drawer.is-wide {

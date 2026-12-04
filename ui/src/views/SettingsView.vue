@@ -21,7 +21,7 @@ import { version as appVersion } from '../../package.json'
 import { LOCALES, LOCALE_NAMES, locale, setLocale, t, type Locale, type MessageKey, tr } from '../i18n'
 import { normalizeGear } from '../gears'
 import { isPageHidden } from '../pageVisibility'
-import { readReducedTransparency, applyReducedTransparency, themeLabel, type Theme } from '../theme'
+import { readGlass, applyGlass, themeLabel, type Theme } from '../theme'
 import {
   getAutostart,
   getPetEnabled,
@@ -708,19 +708,39 @@ function confirmWebEngine() {
   closeWebEngine()
 }
 function removeWebEngine(id: string) {
-  if (!window.confirm(t('删除后无法恢复。'))) return
+  // Armed in place rather than asked in a modal: the row is already on screen and the second press is the
+  // confirmation, which is what every other destructive control on this page does.
+  if (armedEngine.value !== `delete:${id}`) {
+    armedEngine.value = `delete:${id}`
+    return
+  }
+  armedEngine.value = null
   form.web.engines = (form.web.engines ?? []).filter((e) => e.id !== id)
   form.web.disabledEngines = form.web.disabledEngines.filter((e) => e !== id)
   if (engineDraft.value?.id === id) closeWebEngine()
 }
 function restoreWebDefaults() {
-  if (!window.confirm(t('恢复默认搜索引擎？'))) return
+  if (armedEngine.value !== 'restore') {
+    armedEngine.value = 'restore'
+    return
+  }
+  armedEngine.value = null
   const defaults = webView.value?.defaults ?? []
   if (defaults.length) {
     form.web.engines = defaults.map((e) => ({ ...e, enabled: true }))
     form.web.disabledEngines = []
     closeWebEngine()
   }
+}
+
+/**
+ * Which engine decision is armed: `delete:<id>` or `restore`. The first press arms, the second acts, and Esc
+ * or a click anywhere else backs out — the same shape as the row actions in the conversation.
+ */
+const armedEngine = ref<string | null>(null)
+
+function cancelArmedEngine() {
+  armedEngine.value = null
 }
 
 /** Human labels for content types an engine indexes; unknown values are shown verbatim. */
@@ -966,6 +986,9 @@ const section = ref(props.page === 'pet' ? 'pet' : 'model')
 const embedded = computed(() => !isPet.value && (section.value === 'skills' || section.value === 'mcp' || section.value === 'agents'))
 const child = ref<{ hasUnsavedChanges?: () => boolean } | null>(null)
 
+/** The category the reader is trying to reach while a confirmation is up. */
+const pendingSection = ref<string | null>(null)
+
 /**
  * Which 「更多选项」 are open. Remembered, because the views are `v-if`: without it, opening the options you
  * actually use would have to be redone on every tab switch. Closed on a first visit — the point is that most
@@ -982,10 +1005,22 @@ function resolveSection(key: string): string {
 function choose(key: string): void {
   if (key === section.value) return
   // The embedded pages are `v-if`: leaving one destroys it and its edits.
-  if (child.value?.hasUnsavedChanges?.() === true && !window.confirm(t('app.unsavedLeave'))) return
+  if (child.value?.hasUnsavedChanges?.() === true) {
+    pendingSection.value = key
+    return
+  }
+  commitChoose(key)
+}
+
+function commitChoose(key: string): void {
   closeWebEngine()
   section.value = key
   writeStored(SECTION_KEY, key)
+  pendingSection.value = null
+}
+
+function cancelChoose(): void {
+  pendingSection.value = null
 }
 
 /**
@@ -1737,12 +1772,12 @@ function sizeLabel(bytes: number): string {
   return megabytes >= 10 ? `${Math.round(megabytes)} MB` : `${megabytes.toFixed(1)} MB`
 }
 
-// Reduced transparency and theme are frontend-only and never saved with the settings.
-const reducedTransparency = ref(readReducedTransparency())
+// Glass and theme are frontend-only and never saved with the settings.
+const glassEnabled = ref(readGlass())
 
-function onReducedTransparency(value: boolean): void {
-  reducedTransparency.value = value
-  applyReducedTransparency(value)
+function onGlassChange(value: boolean): void {
+  glassEnabled.value = value
+  applyGlass(value)
 }
 
 const THEME_OPTIONS = computed<{ value: Theme; label: string }[]>(() => [
@@ -1830,7 +1865,7 @@ defineExpose({ refresh, hasUnsavedChanges })
 
         <fieldset class="settings-body" data-test="settings-editor" :disabled="settingsBusy || cloneBusy">
           <section v-show="section === 'general'" class="panel" data-test="settings-section-general">
-            <header class="panel-head"><h2>{{ t('settings.section.general') }}</h2></header>
+            <header class="panel-head"><h2 class="brand-heading">{{ t('settings.section.general') }}</h2></header>
             <div class="g-card">
               <SettingRow :label="t('settings.general.language')" :hint="t('settings.general.languageHint')" group>
                 <Segmented
@@ -1929,7 +1964,7 @@ defineExpose({ refresh, hasUnsavedChanges })
 
           <section v-show="section === 'model'" class="panel" data-test="settings-section-model">
             <header class="panel-head">
-              <h2>{{ t('对话模型') }}</h2>
+              <h2 class="brand-heading">{{ t('对话模型') }}</h2>
               <span
                 class="g-chip"
                 :class="consumer?.running ? 'is-ok' : modelConfigured ? 'is-accent' : 'is-warn'"
@@ -2067,7 +2102,7 @@ defineExpose({ refresh, hasUnsavedChanges })
           />
 
           <section v-show="section === 'desktop'" class="panel" data-test="settings-section-desktop">
-            <header class="panel-head"><h2>{{ t('电脑操控') }}</h2></header>
+            <header class="panel-head"><h2 class="brand-heading">{{ t('电脑操控') }}</h2></header>
 
             <!-- The one sentence on this page that is not behind an ⓘ. A hover is a good place for a footnote and a
                  bad place for the fact that this capability acts on your computer. -->
@@ -2156,7 +2191,7 @@ defineExpose({ refresh, hasUnsavedChanges })
           />
 
           <section v-show="section === 'files'" class="panel" data-test="settings-section-files">
-            <header class="panel-head"><h2>{{ t('文件访问') }}</h2></header>
+            <header class="panel-head"><h2 class="brand-heading">{{ t('文件访问') }}</h2></header>
 
             <div class="g-card">
               <SettingRow :label="t('允许助手读取文件')">
@@ -2223,7 +2258,7 @@ defineExpose({ refresh, hasUnsavedChanges })
 
           <section v-show="section === 'web'" class="panel" data-test="settings-section-web">
             <header class="panel-head">
-              <h2>{{ t('联网搜索') }}</h2>
+              <h2 class="brand-heading">{{ t('联网搜索') }}</h2>
               <span class="g-chip" :class="form.web.enabled ? 'is-ok' : ''" data-test="web-effect">
                 {{ form.web.enabled ? t('已开启') : t('已关闭') }}
               </span>
@@ -2269,7 +2304,15 @@ defineExpose({ refresh, hasUnsavedChanges })
                   <Icon name="refresh" :size="14" /><span class="sr-only">{{ t('刷新状态') }}</span>
                 </button>
                 <button class="secondary" type="button" aria-haspopup="dialog" data-test="web-engine-add" @click="addWebEngine">{{ t('新增引擎') }}</button>
-                <button class="ghost" type="button" data-test="web-engine-restore" @click="restoreWebDefaults">{{ t('恢复默认引擎') }}</button>
+                <button
+                  class="ghost"
+                  :class="{ danger: armedEngine === 'restore' }"
+                  type="button"
+                  data-test="web-engine-restore"
+                  @click="restoreWebDefaults"
+                  @blur="cancelArmedEngine"
+                  @keydown.escape="cancelArmedEngine"
+                >{{ armedEngine === 'restore' ? t('确认恢复默认引擎') : t('恢复默认引擎') }}</button>
               </div>
 
               <p v-if="webView === null" class="muted" data-test="web-engines-unknown">
@@ -2302,7 +2345,15 @@ defineExpose({ refresh, hasUnsavedChanges })
                   @change="toggleEngine(engine.id)"
                 />
                 <button class="ghost engine-edit-button" type="button" aria-haspopup="dialog" :aria-label="t('编辑 {name}', { name: engine.name })" :data-test="`web-engine-${engine.id}-edit`" @click="editWebEngine(engine.id)">{{ t('编辑') }}</button>
-                <button class="ghost engine-delete-button" type="button" :data-test="`web-engine-${engine.id}-delete`" @click="removeWebEngine(engine.id)">{{ t('删除') }}</button>
+                <button
+                  class="ghost engine-delete-button"
+                  :class="{ danger: armedEngine === `delete:${engine.id}` }"
+                  type="button"
+                  :data-test="`web-engine-${engine.id}-delete`"
+                  @click="removeWebEngine(engine.id)"
+                  @blur="cancelArmedEngine"
+                  @keydown.escape="cancelArmedEngine"
+                >{{ armedEngine === `delete:${engine.id}` ? t('确认删除') : t('删除') }}</button>
               </div>
               <Dialog
                 :open="section === 'web' && engineDraft !== null"
@@ -2388,7 +2439,7 @@ defineExpose({ refresh, hasUnsavedChanges })
           />
 
           <section v-show="section === 'appearance'" class="panel" data-test="settings-section-appearance">
-            <header class="panel-head"><h2>{{ t('settings.section.appearance') }}</h2></header>
+            <header class="panel-head"><h2 class="brand-heading">{{ t('settings.section.appearance') }}</h2></header>
             <div class="g-card">
               <SettingRow :label="t('settings.appearance.theme')" :hint="t('settings.appearance.themeHint')">
                 <Segmented
@@ -2399,14 +2450,14 @@ defineExpose({ refresh, hasUnsavedChanges })
                   @update:model-value="emit('set-theme', $event as Theme)"
                 />
               </SettingRow>
-              <SettingRow :label="t('settings.appearance.reduce')" :hint="t('settings.appearance.reduceHint')">
+              <SettingRow :label="t('settings.appearance.glass')" :hint="t('settings.appearance.glassHint')">
                 <input
                   type="checkbox"
                   class="g-switch"
                   role="switch"
-                  :checked="reducedTransparency"
-                  data-test="settings-reduce-transparency"
-                  @change="onReducedTransparency(($event.target as HTMLInputElement).checked)"
+                  :checked="glassEnabled"
+                  data-test="settings-glass"
+                  @change="onGlassChange(($event.target as HTMLInputElement).checked)"
                 />
               </SettingRow>
             </div>
@@ -2432,6 +2483,19 @@ defineExpose({ refresh, hasUnsavedChanges })
       @save="persist"
       @discard="refresh"
     />
+
+    <!--
+      An embedded page (skills, MCP, agents) holds edits that only its own Save commits, and it is `v-if`, so
+      switching category destroys them. Asked here rather than in `window.confirm`, for the same reason the
+      shell's own guard is: a native modal cannot be themed, cannot be tested, and blocks the webview.
+    -->
+    <Dialog :open="pendingSection !== null" :title="t('app.unsavedTitle')" @close="cancelChoose">
+      <p class="leave-note" data-test="settings-unsaved-leave">{{ t('app.unsavedLeave') }}</p>
+      <template #footer>
+        <button class="ghost" type="button" data-test="settings-unsaved-leave-cancel" @click="cancelChoose">{{ t('app.unsavedStay') }}</button>
+        <button class="primary danger" type="button" data-test="settings-unsaved-leave-confirm" @click="commitChoose(pendingSection ?? section)">{{ t('app.unsavedDiscard') }}</button>
+      </template>
+    </Dialog>
   </div>
 </template>
 

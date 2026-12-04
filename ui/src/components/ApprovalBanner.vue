@@ -130,7 +130,7 @@ const grantSteps = computed(() => props.desktop?.stepsPerGrant ?? 10)
   justify-content: space-between;
   gap: var(--space-4);
   padding: var(--space-3) var(--space-4) var(--space-3) var(--space-5);
-  border-color: color-mix(in srgb, var(--warn) 55%, transparent);
+  border-color: var(--warn-border);
 }
 
 .approval-body {
@@ -150,11 +150,11 @@ const grantSteps = computed(() => props.desktop?.stepsPerGrant ?? 10)
 
 .approval-icon {
   align-self: center;
-  color: var(--warn);
+  color: var(--warn-text);
 }
 
 .title {
-  color: var(--warn);
+  color: var(--warn-text);
   font-weight: 600;
 }
 

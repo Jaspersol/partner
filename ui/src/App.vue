@@ -19,8 +19,9 @@ import { getSidecarDiagnostic, petSupported, retrySidecar, type SidecarDiagnosti
 import { useRailOnlyMode } from './narrow'
 import { isPageHidden } from './pageVisibility'
 import { showToast } from './toast'
-import { applyReducedTransparency, applyTheme, nextTheme, readReducedTransparency, readTheme, type Theme } from './theme'
+import { applyGlass, applyTheme, nextTheme, readGlass, readTheme, type Theme } from './theme'
 import SideBar, { type NavItem } from './components/SideBar.vue'
+import Dialog from './components/Dialog.vue'
 import { setGearLabels } from './gears'
 import StatusBar from './components/StatusBar.vue'
 import ToastHost from './components/ToastHost.vue'
@@ -139,15 +140,42 @@ const activeView = ref<ActiveView | null>(null)
  * The views are `v-if`, so leaving one destroys it. Saving is explicit, so switching tabs would silently throw
  * away a page of edits; the view is asked, and only asked when it has unsaved changes.
  * </para>
+ *
+ * <para>
+ * Asked in the app's own dialog rather than `window.confirm`: a native modal blocks the webview, cannot be
+ * styled to match either theme, and cannot be driven in a test — which is why every other destructive
+ * decision here is already an in-page confirmation. This was the last one that was not.
+ * </para>
  */
+/** The view the reader is trying to reach while a confirmation is up. */
+const pendingView = ref<string | null>(null)
+
 function select(key: string) {
-  const leaving = activeView.value?.hasUnsavedChanges?.() === true
-  if (leaving && !window.confirm(t('app.unsavedLeave'))) {
+  if (key === active.value) {
     return
   }
 
+  const leaving = activeView.value?.hasUnsavedChanges?.() === true
+  if (leaving) {
+    pendingView.value = key
+    return
+  }
+
+  commitSelect(key)
+}
+
+function commitSelect(key: string) {
   active.value = key
   context.value = ''
+  pendingView.value = null
+}
+
+function confirmLeave() {
+  if (pendingView.value !== null) commitSelect(pendingView.value)
+}
+
+function cancelLeave() {
+  pendingView.value = null
 }
 
 const connected = computed(() => api.value !== null)
@@ -295,7 +323,7 @@ async function refreshGears() {
  * Keyboard shortcuts.
  *
  * <para>
- * Ctrl+K to search, `1`–`7` to switch view, Ctrl+B for the rail.
+ * Ctrl+K to search, the number row to switch view, Ctrl+B for the rail.
  * </para>
  *
  * <para>
@@ -303,8 +331,14 @@ async function refreshGears() {
  * is worse than no shortcut. Ctrl chords that are not ours are left alone, so Ctrl+Tab and Ctrl+W still belong
  * to the browser.
  * </para>
+ *
+ * <para>
+ * The number row is read off `NAV`, never a list of its own: a fixed `['1'..'7']` claimed a seventh view that
+ * does not exist and, in a build without the pet, a sixth that does not either — so two digits did nothing at
+ * all while still looking like shortcuts. Deriving it means a digit either reaches a view or is not ours.
+ * </para>
  */
-const VIEW_KEYS = ['1', '2', '3', '4', '5', '6', '7'] as const
+const VIEW_KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9'] as const
 
 /** True when the keystroke is going into a field rather than into the app. */
 function isTyping(target: EventTarget | null): boolean {
@@ -348,6 +382,8 @@ function onShortcut(event: KeyboardEvent) {
     return
   }
 
+  // `NAV` is shorter than the number row in every build, so a digit past the last view is simply not ours:
+  // no `preventDefault`, and nothing happens.
   const index = VIEW_KEYS.indexOf(event.key as (typeof VIEW_KEYS)[number])
   const item = index >= 0 ? NAV.value[index] : undefined
   if (item === undefined) return
@@ -440,7 +476,7 @@ async function retryConnection(): Promise<void> {
 
 onMounted(async () => {
   applyTheme(theme.value)
-  applyReducedTransparency(readReducedTransparency())
+  applyGlass(readGlass())
   window.addEventListener('keydown', onShortcut)
   await connect()
 })
@@ -568,6 +604,28 @@ onUnmounted(() => {
       />
       </div>
     </div>
+
+    <!--
+      The one question the shell asks before it destroys a view's edits. A modal, because the answer decides
+      whether the page under it survives, and a bar would let the reader click straight past it.
+    -->
+    <Dialog :open="pendingView !== null" :title="t('app.unsavedTitle')" @close="cancelLeave">
+      <p class="leave-note" data-test="unsaved-leave">{{ t('app.unsavedLeave') }}</p>
+      <template #footer>
+        <button class="ghost" type="button" data-test="unsaved-leave-cancel" @click="cancelLeave">{{ t('app.unsavedStay') }}</button>
+        <button class="primary danger" type="button" data-test="unsaved-leave-confirm" @click="confirmLeave">{{ t('app.unsavedDiscard') }}</button>
+      </template>
+    </Dialog>
+
     <ToastHost />
   </div>
 </template>
+
+<style scoped>
+/* The question itself: one sentence at reading size, with the air a modal can afford. */
+.leave-note {
+  margin: 0;
+  font-size: var(--fs-prose);
+  line-height: var(--lh-prose);
+}
+</style>

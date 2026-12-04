@@ -143,7 +143,7 @@ const visible = () =>
   position: absolute;
   inset-inline: 0;
   inset-block-end: var(--space-4);
-  z-index: 20;
+  z-index: var(--layer-savebar);
   margin-inline: auto;
   inline-size: min(40rem, calc(100% - var(--space-5) * 2));
   padding: var(--space-2) var(--space-2) var(--space-2) var(--space-5);

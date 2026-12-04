@@ -300,6 +300,8 @@ const part2: Record<string, string> = {
   '恢复被撤回的对话；发送新消息后将无法恢复。': 'Restore the rolled-back messages. They cannot be restored after you send a new message.',
   '开始一段对话': 'Start a conversation',
   '未找到匹配的对话': 'No matching messages',
+  '有 {count} 条新内容': '{count} new items',
+  '仅搜索当前显示的 {count} 条消息': 'Searching only the {count} messages shown',
 }
 
 export default part2

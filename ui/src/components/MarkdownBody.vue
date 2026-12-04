@@ -256,7 +256,7 @@ const blocks = computed(() => parse(props.body))
   padding: var(--space-1) var(--space-3);
   border-inline-start: 0.2em solid var(--line);
   border-radius: var(--radius-sm);
-  background: var(--surface-0);
+  background: var(--surface-2);
   color: var(--text-2);
 }
 
@@ -267,7 +267,7 @@ const blocks = computed(() => parse(props.body))
 .markdown code {
   padding: 0.1em 0.35em;
   border-radius: var(--radius-sm);
-  background: var(--surface-0);
+  background: var(--surface-2);
   border: 1px solid var(--line);
   font-family: var(--font-mono);
   font-size: var(--fs-code);
@@ -278,7 +278,7 @@ const blocks = computed(() => parse(props.body))
   margin: 0 0 var(--space-2);
   padding: var(--space-2) var(--space-3);
   border-radius: var(--radius-md);
-  background: var(--surface-0);
+  background: var(--surface-2);
   border: 1px solid var(--line);
   overflow: auto;
 }
@@ -303,7 +303,7 @@ const blocks = computed(() => parse(props.body))
 }
 
 .markdown th {
-  background: var(--surface-0);
+  background: var(--surface-2);
   font-weight: 600;
 }
 

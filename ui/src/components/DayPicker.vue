@@ -217,7 +217,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside))
   border-radius: var(--radius-sm);
   background: var(--glass-2);
   border: 1px solid var(--glass-edge);
-  box-shadow: var(--glass-hi), var(--shadow-1);
+  box-shadow: var(--shadow-4);
   font-size: var(--fs-meta);
   white-space: nowrap;
   opacity: 0.82;
@@ -233,7 +233,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside))
   position: absolute;
   inset-block-start: calc(100% + var(--space-2));
   inset-inline-end: 0;
-  z-index: 30;
+  z-index: var(--layer-popover);
   display: flex;
   gap: var(--space-1);
   padding: var(--space-2);
@@ -278,9 +278,10 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside))
 }
 
 .day-option[aria-selected='true'] {
-  background: var(--accent-soft);
-  color: var(--accent-pressed);
+  background: var(--selected);
+  color: var(--accent-text);
   font-weight: 600;
+  box-shadow: inset 2px 0 0 var(--accent);
 }
 
 .day-near {

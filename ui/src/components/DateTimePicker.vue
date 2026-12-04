@@ -416,7 +416,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside))
   position: absolute;
   inset-block-start: calc(100% + var(--space-2));
   inset-inline-end: 0;
-  z-index: 30;
+  z-index: var(--layer-popover);
   display: grid;
   gap: var(--space-3);
   padding: var(--space-3);
@@ -511,9 +511,10 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside))
 }
 
 .dtp-day[aria-pressed='true'] {
-  background: var(--accent-soft);
-  color: var(--accent-pressed);
+  background: var(--selected);
+  color: var(--accent-text);
   font-weight: 600;
+  box-shadow: inset 2px 0 0 var(--accent);
 }
 
 .dtp-time {
@@ -564,9 +565,10 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside))
 }
 
 .dtp-option[aria-pressed='true'] {
-  background: var(--accent-soft);
-  color: var(--accent-pressed);
+  background: var(--selected);
+  color: var(--accent-text);
   font-weight: 600;
+  box-shadow: inset 2px 0 0 var(--accent);
 }
 
 .dtp-foot {

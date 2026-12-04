@@ -225,6 +225,7 @@ const part3: Record<string, string> = {
   '还没有搜索引擎。请新增或恢复默认引擎。': 'No search engines yet. Add one or restore the defaults.',
   '删除后无法恢复。': 'This cannot be undone.',
   '恢复默认搜索引擎？': 'Restore default search engines?',
+  '确认恢复默认引擎': 'Confirm restore defaults',
   'URL 模板，包含 {query}': 'URL template containing {query}',
   '结果数组路径': 'Results array path',
   '标题字段': 'Title field',

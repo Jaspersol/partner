@@ -80,9 +80,10 @@
 }
 
 .nav-item.active {
-  background: var(--accent-soft);
-  color: var(--accent-pressed);
+  background: var(--selected);
+  color: var(--accent-text);
   font-weight: 500;
+  box-shadow: inset 2px 0 0 var(--accent);
 }
 
 .live-dot {
@@ -118,6 +119,13 @@
 .panel-head h2 {
   font-size: var(--fs-title);
   margin-inline-end: auto;
+  background: var(--accent-gradient);
+  background-clip: text;
+  color: transparent;
+}
+
+.panel-head h2.brand-heading {
+  font-size: var(--fs-title);
 }
 
 /* A grouped list in a glass card: a title row, then rows that separate themselves with a hairline. */
@@ -125,7 +133,7 @@
   background: var(--glass-1);
   border: 1px solid var(--glass-edge);
   border-radius: var(--radius-md);
-  box-shadow: var(--glass-hi), var(--shadow-1);
+  box-shadow: var(--shadow-1);
   padding: var(--space-2) var(--space-5) var(--space-3);
   min-inline-size: 0;
 }
@@ -169,8 +177,9 @@
   margin: 0 0 var(--space-2);
   padding: var(--space-2) var(--space-3);
   border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--warn) 12%, transparent);
-  color: var(--warn);
+  background: var(--warn-bg);
+  color: var(--warn-text);
+  border: 1px solid var(--warn-border);
   font-size: var(--fs-meta);
 }
 
@@ -215,7 +224,8 @@
   margin: 0;
   padding: var(--space-3) var(--space-4);
   border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--warn) 12%, transparent);
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border);
   color: var(--text);
   font-size: var(--fs-ui);
 }
@@ -604,8 +614,48 @@
   }
 }
 
+/* Narrow: the categories become one scrolling row above the form instead of a column beside it.
+
+   Twelve categories beside a form leave the form a column too narrow to read a row in, and the nav cannot be
+   dropped — it is the only way to reach nine of the twelve categories. A row above keeps both: the form gets the
+   full width, and the nav stays visible and sticky, scrolling sideways rather than wrapping into a block that
+   pushes the form below the fold.
+
+   Asked of `body` rather than `settings-content`: a container query cannot restyle the container element or its
+   ancestors, and `.settings` is the ancestor of the `settings-content` container. `body` is the shell region
+   this page lives in, which is the width that actually decides how much room the two columns have. */
+@container body (max-width: 62rem) {
+  .settings {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: var(--space-4);
+  }
+
+  .settings-nav {
+    grid-auto-flow: column;
+    grid-auto-columns: max-content;
+    grid-template-columns: none;
+    margin-inline-end: 0;
+    padding-block-end: var(--space-2);
+    max-block-size: none;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: thin;
+  }
+
+  .nav-item {
+    min-block-size: 2.25rem;
+  }
+}
+
 @media (max-width: 30rem) {
   .engine-edit {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+/* The question in the leave dialog: one sentence at reading size. */
+.leave-note {
+  margin: 0;
+  font-size: var(--fs-prose);
+  line-height: var(--lh-prose);
 }

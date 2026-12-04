@@ -9,6 +9,7 @@ import SideBar from '../src/components/SideBar.vue'
 import StatusBar from '../src/components/StatusBar.vue'
 import TopBar from '../src/components/TopBar.vue'
 import EventList from '../src/components/EventList.vue'
+import Drawer from '../src/components/Drawer.vue'
 import Icon from '../src/components/Icon.vue'
 import HintTip from '../src/components/HintTip.vue'
 import { ICONS } from '../src/icons'
@@ -1470,6 +1471,34 @@ describe('side bar', () => {
     expect(wrapper.find('[data-test="sidebar"]').classes()).toContain('is-collapsed')
   })
 
+  it('makes each row a link, so a screen reader is told it navigates', async () => {
+    // A row that switches views is a link, not static text: nothing else tells a reader it can be activated,
+    // and `aria-current="page"` is what says which view they are on.
+    const wrapper = mount(SideBar, {
+      props: {
+        items: [
+          { key: 'session', label: '会话', icon: 'chat' },
+          { key: 'memory', label: '记忆', icon: 'memory' },
+        ],
+        active: 'session',
+        collapsed: false,
+      },
+    })
+
+    const current = wrapper.get('[data-test="tab-会话"]')
+    expect(current.element.tagName).toBe('A')
+    expect(current.attributes('aria-current')).toBe('page')
+    expect(current.attributes('href')).toBe('#session')
+    // The row is one tab stop whichever item is current: arrows move within the rail.
+    expect(current.attributes('tabindex')).toBe('0')
+    expect(wrapper.get('[data-test="tab-记忆"]').attributes('tabindex')).toBe('-1')
+    expect(wrapper.get('[data-test="tab-记忆"]').attributes('aria-current')).toBeUndefined()
+
+    // Activating it navigates rather than following the fragment.
+    await current.trigger('click')
+    expect(wrapper.emitted('select')).toEqual([['session']])
+  })
+
   it('resizes within the available width and stops when the pointer is released', async () => {
     const wrapper = mount(SideBar, {
       props: { items: [], active: '', collapsed: false, shellWidthRem: 60 },
@@ -1945,6 +1974,9 @@ describe('composer', () => {
 describe('status bar', () => {
   it('draws nothing while the connection is healthy', () => {
     // The model lives in the composer; a healthy window has nothing to report at the foot.
+    //
+    // The line itself stays in the document — a footer that mounts and unmounts changes the height of the page
+    // above it, so a connection blip would move every row of the list being read — but it carries no text.
     const wrapper = mount(StatusBar, {
       props: {
         connected: true,
@@ -1955,7 +1987,8 @@ describe('status bar', () => {
       },
     })
 
-    expect(wrapper.find('footer').exists()).toBe(false)
+    expect(wrapper.find('footer').exists()).toBe(true)
+    expect(wrapper.find('footer').text()).toBe('')
     expect(wrapper.text()).not.toContain('ok ·')
   })
 
@@ -1994,11 +2027,57 @@ describe('status bar', () => {
     }
 
     const healthy = mount(StatusBar, { props })
-    expect(healthy.find('[data-test="status-announcer"]').exists()).toBe(false)
+    // The region is always in the document so its arrival cannot re-announce; what keeps it quiet while the
+    // connection holds is that it has nothing to say.
+    expect(healthy.find('[data-test="status-announcer"]').text()).toBe('')
 
     // Dropping the endpoint is the failure that makes every other control on the screen a lie, so it speaks.
     const dead = mount(StatusBar, { props: { ...props, connected: false, connectionError: 'token 失效（401）' } })
     expect(dead.find('[data-test="status-announcer"]').text()).toContain('token 失效（401）')
+  })
+})
+
+describe('drawer', () => {
+  it('keeps Tab inside an open drawer', async () => {
+    // The drawer is an overlay inside the page rather than a `showModal()` dialog, so nothing but this stops a
+    // keyboard reader tabbing out of it into rows they cannot see.
+    const wrapper = mount(Drawer, {
+      props: { open: true, title: '编辑' },
+      slots: { default: '<input data-test="first" /><input data-test="last" />' },
+      attachTo: document.body,
+    })
+    await flushPromises()
+
+    const panel = wrapper.get('[role="dialog"]')
+    expect(panel.attributes('aria-modal')).toBe('true')
+
+    // The close button is part of the panel, so the last focusable control is the slot's second field. Tab
+    // from there wraps to the first focusable control in the panel instead of leaving it.
+    const last = wrapper.get<HTMLInputElement>('[data-test="last"]')
+    last.element.focus()
+    const forward = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    panel.element.dispatchEvent(forward)
+    expect(forward.defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(wrapper.get('[data-test="drawer-close"]').element)
+
+    // Shift+Tab from the first focusable control wraps to the last.
+    const backward = new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true })
+    panel.element.dispatchEvent(backward)
+    expect(backward.defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(last.element)
+
+    // Tab from the middle is left to the browser: the trap only acts at the ends.
+    wrapper.get<HTMLInputElement>('[data-test="first"]').element.focus()
+    const through = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    panel.element.dispatchEvent(through)
+    expect(through.defaultPrevented).toBe(false)
+
+    wrapper.unmount()
+  })
+
+  it('renders nothing and traps nothing while closed', () => {
+    const wrapper = mount(Drawer, { props: { open: false, title: '编辑' } })
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
   })
 })
 

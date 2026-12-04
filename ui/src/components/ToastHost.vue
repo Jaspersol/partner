@@ -16,8 +16,12 @@ import { toasts } from '../toast'
 .toast-host {
   position: fixed;
   inset-inline: 0;
-  inset-block-end: var(--space-6);
-  z-index: 80;
+  /* At the top, under the top bar's own height: the bottom of the window is where the composer and the save
+     bar live, and a sentence that lands on top of the box you are typing in is a sentence in the way. The top
+     bar is `position: absolute` inside the page and the host is `fixed`, so this clears it by its own
+     height rather than by stacking over it. */
+  inset-block-start: calc(var(--topbar-h, 3.5rem) + var(--space-3));
+  z-index: var(--layer-toast);
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   justify-items: center;
@@ -30,10 +34,11 @@ import { toasts } from '../toast'
   border-radius: var(--radius-pill);
   font-size: var(--fs-ui);
   color: var(--text);
+  box-shadow: var(--shadow-5);
 }
 
 .toast.is-error {
-  color: var(--error);
+  color: var(--error-text);
 }
 
 .toast-enter-active,
@@ -46,6 +51,6 @@ import { toasts } from '../toast'
 .toast-enter-from,
 .toast-leave-to {
   opacity: 0;
-  transform: translateY(0.5rem);
+  transform: translateY(-0.5rem);
 }
 </style>

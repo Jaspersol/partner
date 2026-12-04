@@ -532,8 +532,9 @@ defineExpose({ refresh })
 }
 
 .state.is-bad {
-  background: color-mix(in srgb, var(--error) 12%, transparent);
-  color: var(--error);
+  background: var(--error-bg);
+  color: var(--error-text);
+  border: 1px solid var(--error-border);
 }
 
 .task-actions {
@@ -551,7 +552,7 @@ defineExpose({ refresh })
 
 .task-actions .danger:hover:not(:disabled),
 .task-actions .danger.is-armed {
-  background: color-mix(in srgb, var(--error) 12%, transparent);
-  color: var(--error);
+  background: var(--error-bg);
+  color: var(--error-text);
 }
 </style>

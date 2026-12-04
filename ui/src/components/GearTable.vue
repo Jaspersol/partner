@@ -204,7 +204,9 @@ function add(): void {
 }
 
 .gear-row.is-default {
-  background: var(--accent-soft);
+  background: var(--selected);
+  color: var(--accent-text);
+  box-shadow: inset 2px 0 0 var(--accent);
 }
 
 .gear-radio {

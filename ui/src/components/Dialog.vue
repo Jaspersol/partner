@@ -58,6 +58,7 @@ watch(
   padding: 0;
   overflow: hidden;
   color: var(--text);
+  box-shadow: var(--shadow-5);
 }
 
 .dialog[open] {
@@ -65,7 +66,7 @@ watch(
 }
 
 .dialog::backdrop {
-  background: rgb(0 0 0 / 0.28);
+  background: var(--scrim);
 }
 
 .dialog.is-wide {

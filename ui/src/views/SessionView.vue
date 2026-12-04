@@ -159,6 +159,8 @@ function chooseDay(day: string) {
   // Landing on the newest day means "follow it". If work is running that day is the held one, so it stays held.
   if (selectedDay.value === null) heldDay.value = newest ?? null
   following.value = selectedDay.value === null
+  // A different day is a different list: what arrived unread below the fold of the last one is not news here.
+  unseen.value = 0
   clearSelection()
   void refresh().then(async (applied) => {
     if (!applied) return
@@ -187,6 +189,16 @@ async function refresh(): Promise<boolean> {
     // Read jobs before displaying a transition from running to idle.
     if (view.value?.busy === true && next.busy !== true) await refreshJobs()
     if (!current()) return false
+    // Counted before the view is replaced, so the number is about what arrived rather than what is on screen.
+    const newest = next.lastSeq ?? 0
+    // `following` is false until the first scroll is measured, so the very first read would otherwise count
+    // the whole history as unread. Whatever was already on screen has by definition been read.
+    if (following.value || !loaded.value) {
+      seenSeq = newest
+    }
+    else if (selectedDay.value === null && newest > seenSeq) {
+      unseen.value = newest - seenSeq
+    }
     view.value = next
     // The chosen day no longer exists (its conversation was deleted): the server answered with the newest.
     if (selectedDay.value !== null && next.day !== selectedDay.value) selectedDay.value = null
@@ -322,6 +334,7 @@ async function onSent() {
   // Sending is an explicit "show me what happens", so the view starts following the reply even if the reader
   // had scrolled back — unlike a reply that merely arrives while they are reading something older.
   following.value = true
+  unseen.value = 0
   await followIfFollowing()
 
   emit('changed')
@@ -470,6 +483,29 @@ const FOLLOW_SLACK_PX = 32
 /** Set while the view is moving itself, so the scroll event it causes is not read as the reader's intent. */
 let pinning = false
 
+/**
+ * New content that arrived while the reader was reading something older.
+ *
+ * <para>
+ * `following` is false in exactly that case, and the view deliberately stays put — but staying put without
+ * saying anything is indistinguishable from "nothing happened". The reply is being written below the fold and
+ * nothing on screen says so. This counts what arrived while the reader was away, so the pill above the dock can
+ * offer the one thing they want: go there.
+ * </para>
+ */
+const unseen = ref(0)
+/** The newest sequence number read while following; anything above it arrived unread. */
+let seenSeq = 0
+
+/** Only ever about the newest day: an older day's list cannot grow under the reader, and a search has its own count. */
+const showUnseen = computed(() => unseen.value > 0 && !following.value && selectedDay.value === null && searchText.value === '')
+
+function jumpToLatest() {
+  unseen.value = 0
+  following.value = true
+  void followIfFollowing()
+}
+
 function measureFollow() {
   if (pinning) {
     return
@@ -481,6 +517,10 @@ function measureFollow() {
   }
 
   following.value = el.scrollHeight - el.scrollTop - el.clientHeight <= FOLLOW_SLACK_PX
+  // Back at the bottom: whatever arrived while they were away has now been read.
+  if (following.value) {
+    unseen.value = 0
+  }
 }
 
 /** After content changes, pin the bottom — but only for a reader who was already there. */
@@ -570,6 +610,18 @@ function closeSearch() {
 
 const matches = computed(() => searchText.value === '' ? [] : visible.value)
 const chosenMatchKey = ref<number | string | null>(null)
+
+/**
+ * What the search actually covers, said on screen.
+ *
+ * <para>
+ * The filter runs over the loaded window — the API has no full-text search for events — so a message from
+ * another day is not "not found", it is *not looked at*. A reader who is not told that reads an empty result
+ * as proof the message is gone. The count is what is being searched, which is the one fact that changes what
+ * they do next (pick another day, or stop searching).
+ * </para>
+ */
+const searchScope = computed(() => t('仅搜索当前显示的 {count} 条消息', { count: view.value?.items.length ?? 0 }))
 
 function matchKey(item: SessionItem): number | string {
   // The live reply and live reasoning both have seq 0.
@@ -736,11 +788,29 @@ defineExpose({ refresh, focusSearch })
             <Icon name="x" :size="14" />
           </button>
         </div>
+        <!-- Said while the reader is looking at a result, not only when the result is empty: "no match" has to
+             be readable as "not in here" rather than as "does not exist". -->
+        <p v-if="searchText !== ''" class="search-scope" data-test="session-search-scope">{{ searchScope }}</p>
       </div>
     </div>
     </Teleport>
 
     <div ref="dockStack" class="dock-stack">
+      <!--
+        Content arrived while the reader was reading something older. The list deliberately did not move, so
+        this is the only thing that says the reply exists — and it is also the way to it.
+      -->
+      <button
+        v-if="showUnseen"
+        type="button"
+        class="unseen g-float"
+        data-test="session-unseen"
+        @click="jumpToLatest"
+      >
+        <Icon name="arrow-down" :size="14" />
+        {{ t('有 {count} 条新内容', { count: unseen }) }}
+      </button>
+
       <ApprovalBanner
         :pending="approvals ?? []"
         :desktop="desktop ?? null"
@@ -796,7 +866,7 @@ defineExpose({ refresh, focusSearch })
   position: absolute;
   inset-inline: 0;
   inset-block-end: 0;
-  z-index: 15;
+  z-index: var(--layer-dock);
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: var(--space-2);
@@ -808,6 +878,18 @@ defineExpose({ refresh, focusSearch })
 .dock-stack > * {
   inline-size: min(var(--column), 100%);
   pointer-events: auto;
+}
+
+/* The pill is a way to the bottom, not a second toolbar: as small as the sentence allows, and centred so it
+   sits over the list rather than over the box. */
+.unseen {
+  justify-self: center;
+  inline-size: auto;
+  min-block-size: 2rem;
+  padding: 0 var(--space-4);
+  border-radius: var(--radius-pill);
+  color: var(--accent-pressed);
+  font-size: var(--fs-meta);
 }
 
 /* Lives in the top bar (teleported), so it is the anchor for the panel that drops from it. */
@@ -822,14 +904,14 @@ defineExpose({ refresh, focusSearch })
   border-radius: var(--radius-sm);
   background: var(--glass-2);
   border: 1px solid var(--glass-edge);
-  box-shadow: var(--glass-hi), var(--shadow-1);
+  box-shadow: var(--shadow-4);
 }
 
 .search-panel {
   position: absolute;
   inset-block-start: calc(100% + var(--space-2));
   inset-inline-end: 0;
-  z-index: 30;
+  z-index: var(--layer-popover);
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
@@ -861,6 +943,16 @@ defineExpose({ refresh, focusSearch })
   font-size: var(--fs-meta);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+
+/* A second row under the field and its buttons, spanning both tracks. */
+.search-scope {
+  grid-column: 1 / -1;
+  margin: 0;
+  padding-inline: var(--space-3);
+  color: var(--text-3);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
 }
 
 .withdrawn {

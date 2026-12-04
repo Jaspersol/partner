@@ -817,19 +817,28 @@ li[data-side='center'] .stack {
   overflow-wrap: anywhere;
 }
 
-/* The assistant: a quiet glass panel. */
+/* The assistant: a quiet glass panel.
+
+   Capped at the reading measure rather than at the column. `--column` is how wide the page is; `--measure` is
+   how wide a line of prose can be before the eye loses the start of the next one, and an answer that fills the
+   whole column is the single longest thing anybody reads here. The cap is on the prose inside the bubble, so
+   the panel still stretches to the column and a short answer is not a narrow box. */
 li[data-side='left'] .bubble {
   max-inline-size: 100%;
   background: var(--glass-1);
   border: 1px solid var(--glass-edge);
-  box-shadow: var(--glass-hi), var(--shadow-1);
+  box-shadow: var(--shadow-1);
+}
+
+li[data-side='left'] .bubble :deep(.markdown) {
+  max-inline-size: var(--measure);
 }
 
 /* The reader: a tint of the accent over an opaque glass, so it reads as "yours" without shouting. */
 li[data-side='right'] .bubble {
   max-inline-size: min(100%, 36rem);
-  background: color-mix(in srgb, var(--accent) 13%, var(--glass-2-solid));
-  border: 1px solid color-mix(in srgb, var(--accent) 22%, transparent);
+  background: var(--accent-soft);
+  border: 1px solid var(--selected);
   border-end-end-radius: 6px;
 }
 
@@ -947,7 +956,7 @@ li[data-side='center'] .meta {
 }
 
 .row-action.is-danger {
-  background: color-mix(in srgb, var(--error) 12%, transparent);
+  background: var(--error-bg);
   color: var(--error);
 }
 

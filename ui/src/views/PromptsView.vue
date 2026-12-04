@@ -883,8 +883,9 @@ defineExpose({ refresh, hasUnsavedChanges })
   padding: var(--space-3) var(--space-5);
   list-style: none;
   border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--warn) 12%, transparent);
-  color: var(--warn);
+  background: var(--warn-bg);
+  color: var(--warn-text);
+  border: 1px solid var(--warn-border);
   font-size: var(--fs-ui);
   line-height: 1.6;
 }
@@ -1070,8 +1071,8 @@ textarea {
   margin: 0;
   padding: var(--space-2) var(--space-3);
   border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--warn) 12%, transparent);
-  color: var(--warn);
+  background: var(--warn-bg);
+  color: var(--warn-text);
   font-size: var(--fs-meta);
 }
 
@@ -1081,7 +1082,7 @@ textarea {
 }
 
 .remove.is-armed {
-  background: color-mix(in srgb, var(--error) 12%, transparent);
+  background: var(--error-bg);
 }
 
 .add-form {

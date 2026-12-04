@@ -27,19 +27,19 @@
 
     *::-webkit-scrollbar-thumb {
       border-radius: var(--radius-pill);
-      background: color-mix(in srgb, var(--text) 14%, transparent);
+      background: var(--scroll-thumb);
     }
 
     *::-webkit-scrollbar-thumb:hover,
     *::-webkit-scrollbar-thumb:active {
-      background: color-mix(in srgb, var(--text) 28%, transparent);
+      background: var(--scroll-thumb-hover);
     }
   }
 
   @supports not selector(::-webkit-scrollbar) {
     * {
       scrollbar-width: thin;
-      scrollbar-color: color-mix(in srgb, var(--text) 14%, transparent) transparent;
+      scrollbar-color: var(--scroll-thumb) transparent;
     }
   }
 }
@@ -54,7 +54,7 @@ body {
 }
 
 body {
-  background: var(--surface-0);
+  background: var(--bg);
   color: var(--text);
   /* Inter first, per the modernization sheet — and *no* @font-face or remote link: the CSP allows no remote
      origins (index.html), so the stack uses a locally installed Inter when there is one and otherwise falls
@@ -81,23 +81,19 @@ body::before {
     radial-gradient(50rem 36rem at 105% 105%, var(--ambient-b), transparent 70%);
 }
 
-/* ---- glass ----------------------------------------------------------------------------------------
- * Two primitives. `.g-glass` is a panel resting on the ground: tint, edge, highlight, no blur. `.g-float`
- * is a layer that floats over scrolling content (top bar, dock, popover, drawer, dialog): stronger tint,
- * blur, and a real shadow. Putting blur on the first kind would cost a composited layer per card for an
- * effect nobody could see. */
+/* Solid surfaces carry hierarchy. An opted-in glass tint can soften them without changing their role. */
 .g-glass {
   background: var(--glass-1);
   border: 1px solid var(--glass-edge);
   border-radius: var(--radius-md);
-  box-shadow: var(--glass-hi), var(--shadow-1);
+  box-shadow: var(--shadow-1);
 }
 
 .g-float {
   background: var(--glass-2);
   border: 1px solid var(--glass-edge);
   border-radius: var(--radius-lg);
-  box-shadow: var(--glass-hi), var(--shadow-3);
+  box-shadow: var(--shadow-3);
   -webkit-backdrop-filter: var(--glass-blur);
   backdrop-filter: var(--glass-blur);
 }
@@ -107,7 +103,7 @@ body::before {
  * rather than of whichever component somebody remembered to animate. S2 moves the button styles into this
  * shape; S1 lands the primitive so there is something to move them onto. */
 button,
-.nav > li,
+.nav-link,
 .memory-card,
 .tool,
 .thinking {
@@ -141,10 +137,10 @@ button {
   color: var(--text);
   padding: var(--space-1) var(--space-4);
   min-block-size: 2.25rem;
-  border: 1px solid var(--glass-edge);
+  border: 1px solid var(--line-strong);
   border-radius: var(--radius-sm);
   background: var(--field-bg);
-  box-shadow: var(--glass-hi);
+  box-shadow: none;
   cursor: pointer;
   /* Inline-block so a button does not stretch when it is a flex child, which is what made the toolbar rows
      look ragged before. */
@@ -160,12 +156,26 @@ button:hover:not(:disabled) {
 }
 
 button:active:not(:disabled) {
-  background: color-mix(in srgb, var(--text) 8%, var(--surface-1));
+  background: var(--surface-3);
 }
 
 button:disabled {
-  opacity: 0.45;
+  color: var(--text-disabled);
+  border-color: var(--line);
+  background: var(--surface-2);
+  box-shadow: none;
   cursor: default;
+}
+
+button:disabled.primary {
+  color: var(--text-disabled);
+  border-color: var(--line);
+  background: var(--surface-2);
+}
+
+::selection {
+  background: var(--selection);
+  color: var(--text);
 }
 
 /* One focus indicator for the whole app. Without it the whole surface is mouse-only: `outline: none`
@@ -181,20 +191,18 @@ button:disabled {
 button.primary {
   border-color: transparent;
   box-shadow: none;
-  background: var(--accent);
-  /* The one place in this palette where the text colour is decided by the button rather than by the surface
-     it sits on: white on the light-mode fill (5.2:1), near-black on the dark-mode fill (7.0:1). White on
-     #60a5fa would be 2.5:1 — the swap is what keeps the send button readable in both modes. */
-  color: var(--on-accent);
+  background: var(--accent-gradient);
+  /* Gradient ink is chosen for contrast across both ends in either theme. */
+  color: var(--accent-gradient-ink);
   font-weight: 500;
 }
 
 button.primary:hover:not(:disabled) {
-  /* Darker, not lighter: the accent already sits at 5.2:1 with white text, so a hover that lightened it
-     would walk straight down the contrast floor. Darkening buys the other direction instead — 6.3:1 — and
-     reads as "pressed", which is what a hover on a filled button should say. The same mix runs in dark
-     mode over a light fill under dark ink; measured there too (5.5:1), still clear of the floor. */
-  background: color-mix(in srgb, var(--accent) 88%, #000);
+  background: var(--accent-hover);
+}
+
+button.primary:active:not(:disabled) {
+  background: var(--accent-pressed);
 }
 
 /* ---- tier 2: secondary — the default, stated so the tiers read as three ---------------------------- */
@@ -224,21 +232,18 @@ button.ghost:hover:not(:disabled) {
 button.danger {
   border-color: transparent;
   box-shadow: none;
-  background: color-mix(in srgb, var(--error) 10%, transparent);
-  color: var(--error);
+  background: var(--error-bg);
+  color: var(--error-text);
   font-weight: 500;
 }
 
 button.danger:hover:not(:disabled) {
-  /* 12%, not more: measured, 16% of --error under the label drops it to 4.38:1 light / 4.28:1 dark — under
-     the AA floor — and 12% holds 4.69:1 / 4.55:1. A hover state is not a licence to make the label
-     unreadable for the length of a mouse-over. */
-  background: color-mix(in srgb, var(--error) 12%, transparent);
+  background: var(--error-bg);
 }
 
 button.primary.danger {
-  background: var(--error);
-  color: var(--on-accent); /* 5.7:1 light (white on #c81d31), 9:1 dark (ink on #fb7185) */
+  background: var(--error-solid);
+  color: var(--on-accent);
 }
 
 /* ---- segmented control -------------------------------------------------------------------------
@@ -272,7 +277,7 @@ button.primary.danger {
 
 .segmented > button[aria-pressed='true'],
 .segmented > button[aria-checked='true'] {
-  background: var(--glass-2-solid);
+  background: var(--surface-1);
   color: var(--text);
   font-weight: 500;
   box-shadow: var(--shadow-1);
@@ -305,9 +310,9 @@ select {
 input:focus-visible,
 textarea:focus-visible,
 select:focus-visible {
-  outline: none;
-  border-color: color-mix(in srgb, var(--focus-ring) 55%, transparent);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--focus-ring) 22%, transparent);
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+  border-color: var(--focus-ring);
 }
 
 input::placeholder,
@@ -423,8 +428,13 @@ input.g-switch:focus-visible {
 }
 
 input.g-switch:disabled {
-  opacity: 0.45;
+  background: var(--surface-2);
+  border-color: var(--line);
   cursor: default;
+}
+
+input.g-switch:disabled::after {
+  background: var(--text-disabled);
 }
 
 /* ---- chip ---------------------------------------------------------------------------------------- */
@@ -444,23 +454,23 @@ input.g-switch:disabled {
 }
 
 .g-chip.is-accent {
-  background: var(--accent-soft);
-  color: var(--accent-pressed);
+  background: var(--selected);
+  color: var(--accent-text);
 }
 
 .g-chip.is-ok {
-  background: color-mix(in srgb, var(--ok) 12%, transparent);
-  color: var(--ok);
+  background: var(--ok-bg);
+  color: var(--ok-text);
 }
 
 .g-chip.is-warn {
-  background: color-mix(in srgb, var(--warn) 12%, transparent);
-  color: var(--warn);
+  background: var(--warn-bg);
+  color: var(--warn-text);
 }
 
 .g-chip.is-error {
-  background: color-mix(in srgb, var(--error) 12%, transparent);
-  color: var(--error);
+  background: var(--error-bg);
+  color: var(--error-text);
 }
 
 textarea {
@@ -579,11 +589,11 @@ h3 {
 /* The generic de-emphasis utility, and therefore --text-2 rather than --text-3: it lands on statements and
    hints, which are read. --text-3 is for data — ids, timestamps, counts — which is parsed. */
 .muted {
-  color: var(--text-2);
+  color: var(--text-2-strong);
 }
 
 .error {
-  color: var(--error);
+  color: var(--error-text);
 }
 
 .validity {
@@ -639,10 +649,15 @@ h3 {
   overflow: auto;
 }
 
-/* Long identifiers and payloads must never produce a horizontal scrollbar. */
+/* Long identifiers and payloads must never produce a horizontal scrollbar.
+
+   Wrapping only. `text-overflow: ellipsis` used to sit here too, and it did nothing at any of the two dozen
+   call sites: it needs `overflow: hidden` and `white-space: nowrap`, and every one of them is a wrapping
+   block. A truncation that silently never truncates is worse than none, because the reader of this file
+   believes a long line is being shortened. Where a line really must be cut to one, the component says so with
+   its own `overflow`/`white-space` pair. */
 .break {
   overflow-wrap: anywhere;
-  text-overflow: ellipsis;
 }
 
 /* "Nothing here" — a real answer, so it is stated rather than left as blank space. Centred with air around it:
@@ -652,6 +667,8 @@ h3 {
   padding: var(--space-6) var(--space-3);
   color: var(--text-2);
   text-align: center;
+  background: var(--accent-gradient-soft);
+  border-radius: var(--radius-md);
 }
 
 /* Centre the connection state in the space below the floating top bar. */
@@ -759,7 +776,7 @@ button[aria-busy='true'] {
   button,
   select,
   input:not([type='checkbox']):not([type='radio']),
-  .nav > li,
+  .nav-link,
   .memory-card {
     min-block-size: 2.75rem; /* 44px */
   }
@@ -771,10 +788,12 @@ button[aria-busy='true'] {
 @media (prefers-contrast: more) {
   :root:root {
     --glass-edge: var(--line-strong);
-    --glass-1: var(--glass-1-solid);
-    --glass-2: var(--glass-2-solid);
-    --field-bg: var(--glass-1-solid);
+    --glass-1: var(--surface-1);
+    --glass-2: var(--overlay);
+    --field-bg: var(--surface-1);
+    --glass-topbar: var(--bg);
     --glass-blur: none;
+    --ambient: 0;
   }
 }
 

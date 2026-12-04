@@ -58,7 +58,10 @@ withDefaults(
 }
 
 .g-row.is-disabled {
-  opacity: 0.55;
+  color: var(--text-disabled);
+  background: var(--surface-2);
+  border-color: var(--line);
+  cursor: default;
 }
 
 .g-row-name {

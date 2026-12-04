@@ -99,7 +99,7 @@ function choose(row: MemoryRow, index: number): void {
   border: 1px solid var(--glass-edge);
   border-radius: var(--radius-md);
   background: var(--glass-1);
-  box-shadow: var(--glass-hi), var(--shadow-1);
+  box-shadow: var(--shadow-1);
   cursor: pointer;
   outline: none;
   transition:
@@ -108,11 +108,23 @@ function choose(row: MemoryRow, index: number): void {
 }
 
 .memory-card:hover {
-  background: var(--glass-2);
+  background: var(--surface-2);
 }
 
 .memory-card.selected {
-  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  background: var(--selected);
+  border-color: var(--accent);
+  color: var(--accent-text);
+  box-shadow: inset 2px 0 0 var(--accent), var(--shadow-1);
+}
+
+.memory-card.selected .brief,
+.memory-card.selected .foot {
+  color: var(--accent-text);
+}
+
+.memory-card.selected .memory-text {
+  color: var(--text);
 }
 
 .memory-card:focus-visible {

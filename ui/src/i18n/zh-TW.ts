@@ -14,6 +14,9 @@ const zhTW: Record<string, string> = {
   'nav.resize': '調整側欄寬度',
 
   'app.unsavedLeave': '目前頁面有未儲存的變更，離開後將會捨棄。確定要繼續嗎？',
+  'app.unsavedTitle': '放棄未儲存的變更？',
+  'app.unsavedStay': '留在本頁',
+  'app.unsavedDiscard': '放棄變更並離開',
   'app.connecting': '連線中…',
   'app.tokenInvalid': '存取權杖已失效（401）。請重新啟動應用程式以取得新權杖。',
   'app.cannotConnect': '無法連線到本機服務，請確認 Partner API 已啟動。',
@@ -95,8 +98,8 @@ const zhTW: Record<string, string> = {
   'settings.general.updateDesktopOnly': '更新僅在桌面版中提供。',
   'settings.appearance.theme': '主題',
   'settings.appearance.themeHint': '也可以使用頂列的主題按鈕切換。',
-  'settings.appearance.reduce': '減少透明效果',
-  'settings.appearance.reduceHint': '關閉毛玻璃模糊，提升介面清晰度並降低資源佔用。系統開啟「減少透明」時也會自動套用。',
+  'settings.appearance.glass': '毛玻璃效果',
+  'settings.appearance.glassHint': '開啟後介面層會使用半透明模糊效果，預設關閉以獲得更清晰的層級和更低的資源佔用。',
   'nav.services': '對外服務',
 
   // 桌寵：鍵為簡體原文。

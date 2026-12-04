@@ -1438,6 +1438,66 @@ describe('session scroll position', () => {
 
     expect(el.scrollTop).toBe(1000)
   })
+
+  it('says new content arrived while the reader was reading something older', async () => {
+    // Staying put is right; staying put silently is not. The reply is being written below the fold and nothing
+    // on screen would say so, so the pill is both the report and the way to it.
+    const usage = { usedTokens: 0, budgetTokens: 1, contextTokens: 2, maxTokens: 1, keptItems: 0, foldedItems: 0, fraction: 0 }
+    let lastSeq = 1
+    const session = vi.fn(async () => ({ lastSeq, items: [], busy: true, conversation: { latestFromSeq: null, withdrawn: null }, context: usage }))
+    const { stub } = createStub({ session })
+    const wrapper = mount(SessionView, { props: { api: stub } })
+    await flushPromises()
+
+    await nextFrame()
+    const el = geometry(wrapper, 1000, 100)
+    await wrapper.find('.scroll').trigger('scroll')
+    expect(wrapper.find('[data-test="session-unseen"]').exists()).toBe(false)
+
+    // Three events arrive while the reader is parked near the top.
+    lastSeq = 4
+    Object.defineProperty(el, 'scrollHeight', { value: 1400, configurable: true })
+    await (wrapper.vm as unknown as { refresh: () => Promise<void> }).refresh()
+
+    const pill = wrapper.get('[data-test="session-unseen"]')
+    expect(pill.text()).toContain('3')
+    // The list did not move: the reader is still reading what they scrolled back to.
+    expect(el.scrollTop).toBe(100)
+
+    // The pill is the way down, and taking it lands at the bottom.
+    await pill.trigger('click')
+    expect(el.scrollTop).toBe(1400)
+    expect(wrapper.find('[data-test="session-unseen"]').exists()).toBe(false)
+  })
+
+  it('offers no pill while the reader is at the bottom, or on another day', async () => {
+    const usage = { usedTokens: 0, budgetTokens: 1, contextTokens: 2, maxTokens: 1, keptItems: 0, foldedItems: 0, fraction: 0 }
+    let lastSeq = 1
+    const session = vi.fn(async () => ({ lastSeq, items: [], busy: true, conversation: { latestFromSeq: null, withdrawn: null }, context: usage }))
+    const { stub } = createStub({ session })
+    const wrapper = mount(SessionView, { props: { api: stub } })
+    await flushPromises()
+
+    // At the bottom the view follows, so there is nothing to report.
+    const el = geometry(wrapper, 1000, 800)
+    await wrapper.find('.scroll').trigger('scroll')
+    lastSeq = 3
+    await (wrapper.vm as unknown as { refresh: () => Promise<void> }).refresh()
+    expect(wrapper.find('[data-test="session-unseen"]').exists()).toBe(false)
+
+    // Scrolling back and reading two more events, then stopping short of the bottom again.
+    await nextFrame()
+    geometry(wrapper, 1400, 100)
+    await wrapper.find('.scroll').trigger('scroll')
+    lastSeq = 5
+    Object.defineProperty(el, 'scrollHeight', { value: 1600, configurable: true })
+    await (wrapper.vm as unknown as { refresh: () => Promise<void> }).refresh()
+    expect(wrapper.get('[data-test="session-unseen"]').text()).toContain('2')
+
+    geometry(wrapper, 1600, 1400)
+    await wrapper.find('.scroll').trigger('scroll')
+    expect(wrapper.find('[data-test="session-unseen"]').exists()).toBe(false)
+  })
 })
 
 describe('session refresh cadence', () => {
@@ -1642,6 +1702,23 @@ describe('memory view', () => {
 
     expect(calls.deletes).toEqual(['m1'])
     expect(wrapper.find('[data-test="drawer"]').exists()).toBe(false)
+  })
+
+  it('shows a revision at the reader\'s own time, not the server\'s UTC string', async () => {
+    // The stamp used to be `at.slice(0, 16)`, which is UTC with its tail cut off: a revision made at 18:00
+    // local read as 10:00, and the format never followed the language.
+    const { stub } = createStub()
+    const wrapper = mount(MemoryView, { props: { api: stub } })
+    await flushPromises()
+    await wrapper.find('[data-test="memory-list"] li').trigger('click')
+    await flushPromises()
+
+    const stamp = wrapper.get('[data-test="memory-revisions"] time')
+    expect(stamp.attributes('datetime')).toBe('2026-09-26T10:00:09+00:00')
+    // Formatted, not the raw ISO prefix: no trailing `T`, no seconds, and a real date.
+    expect(stamp.text()).not.toContain('T10:00')
+    expect(stamp.text()).not.toMatch(/^\d{4}-\d{2}-\d{2}T/)
+    expect(stamp.text()).toContain('2026')
   })
 
   it('hides retired memories until asked, and says what replaced them', async () => {
@@ -3240,7 +3317,6 @@ describe('settings view', () => {
     const defaults = [{ id: 'duckduckgo', name: 'DuckDuckGo', enabled: true, presetId: 'duckduckgo' }]
     const readWeb = vi.mocked(stub.web).getMockImplementation()!
     vi.mocked(stub.web).mockImplementation(async () => ({ ...await readWeb(), defaults }))
-    vi.stubGlobal('confirm', vi.fn(() => true))
     const wrapper = mount(SettingsViewComponent, { props: { api: stub }, attachTo: document.body })
     await flushPromises()
     await wrapper.get('[data-test="settings-nav-web"]').trigger('click')
@@ -3271,11 +3347,44 @@ describe('settings view', () => {
       expect.objectContaining({ id: 'duckduckgo', name: 'Renamed' }),
       expect.objectContaining({ name: 'Custom', urlTemplate: 'https://example.com/search?term={query}', urlField: 'url', snippetField: null }),
     ]))
+    // Destructive engine decisions are armed in place: the first press arms, the second acts. No native
+    // confirm() is involved, so nothing here stubs one.
+    await wrapper.find('[data-test="web-engine-duckduckgo-delete"]').trigger('click')
+    expect(wrapper.find('[data-test="web-engine-duckduckgo"]').exists()).toBe(true)
+    expect(wrapper.get('[data-test="web-engine-duckduckgo-delete"]').text()).toContain('确认删除')
     await wrapper.find('[data-test="web-engine-duckduckgo-delete"]').trigger('click')
     expect(wrapper.find('[data-test="web-engine-duckduckgo"]').exists()).toBe(false)
     await wrapper.find('[data-test="web-engine-restore"]').trigger('click')
+    expect(wrapper.get('[data-test="web-engine-restore"]').text()).toContain('确认恢复默认引擎')
+    await wrapper.find('[data-test="web-engine-restore"]').trigger('click')
     expect(wrapper.find('[data-test="web-engine-duckduckgo"]').text()).toContain('DuckDuckGo')
-    vi.unstubAllGlobals()
+    wrapper.unmount()
+  })
+
+  it('lets an armed engine decision be backed out of without acting on it', async () => {
+    const { stub } = createStub()
+    const wrapper = mount(SettingsViewComponent, { props: { api: stub }, attachTo: document.body })
+    await flushPromises()
+    await wrapper.get('[data-test="settings-nav-web"]').trigger('click')
+
+    // Escape is the key a keyboard reader reaches for, and an armed decision that could only be completed
+    // would be a trap.
+    const remove = wrapper.get('[data-test="web-engine-duckduckgo-delete"]')
+    await remove.trigger('click')
+    expect(remove.text()).toContain('确认删除')
+    await remove.trigger('keydown.escape')
+    expect(wrapper.get('[data-test="web-engine-duckduckgo-delete"]').text()).toBe('删除')
+    expect(wrapper.find('[data-test="web-engine-duckduckgo"]').exists()).toBe(true)
+
+    // Moving the focus away is the other way out, and it must not fire the armed action either.
+    await wrapper.get('[data-test="web-engine-duckduckgo-delete"]').trigger('click')
+    await wrapper.get('[data-test="web-engine-duckduckgo-delete"]').trigger('blur')
+    expect(wrapper.get('[data-test="web-engine-duckduckgo-delete"]').text()).toBe('删除')
+    expect(wrapper.find('[data-test="web-engine-duckduckgo"]').exists()).toBe(true)
+
+    // A second press after backing out arms again rather than deleting.
+    await wrapper.get('[data-test="web-engine-duckduckgo-delete"]').trigger('click')
+    expect(wrapper.find('[data-test="web-engine-duckduckgo"]').exists()).toBe(true)
     wrapper.unmount()
   })
 
@@ -3325,7 +3434,6 @@ describe('settings view', () => {
   })
 
   it('keeps switch and delete decisions when an engine editor is open', async () => {
-    vi.stubGlobal('confirm', vi.fn(() => true))
     const { stub, calls } = createStub()
     const wrapper = mount(SettingsViewComponent, { props: { api: stub }, attachTo: document.body })
     await flushPromises()
@@ -3341,17 +3449,20 @@ describe('settings view', () => {
     vi.mocked(stub.web).mockImplementation(async () => ({ ...await readWeb(), defaults: [{ id: 'duckduckgo', name: 'DuckDuckGo', enabled: true, presetId: 'duckduckgo' }] }))
     await wrapper.find('[data-test="web-refresh"]').trigger('click')
     await flushPromises()
+    // Armed in place rather than asked in a native modal: the first press only arms.
+    await wrapper.find('[data-test="web-engine-restore"]').trigger('click')
+    expect(wrapper.get('[data-test="web-engine-restore"]').text()).toContain('确认恢复默认引擎')
     await wrapper.find('[data-test="web-engine-restore"]').trigger('click')
     expect(wrapper.find('dialog[open]').exists()).toBe(false)
     expect(wrapper.find('[data-test="web-engine-duckduckgo"]').text()).toContain('DuckDuckGo')
     await wrapper.find('[data-test="web-engine-duckduckgo-edit"]').trigger('click')
+    await wrapper.find('[data-test="web-engine-duckduckgo-delete"]').trigger('click')
     await wrapper.find('[data-test="web-engine-duckduckgo-delete"]').trigger('click')
     expect(wrapper.find('dialog[open]').exists()).toBe(false)
     await wrapper.find('[data-test="settings-save"]').trigger('click')
     await flushPromises()
     expect(calls.saves[0]?.web.engines?.some(e => e.id === 'duckduckgo')).toBe(false)
     wrapper.unmount()
-    vi.unstubAllGlobals()
   })
 
   it('keeps engine changes after a failed settings save', async () => {

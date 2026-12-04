@@ -128,10 +128,11 @@ function place(): void {
   position: absolute;
   inset-block-start: calc(100% + 0.4rem);
   inset-inline-start: -0.5rem;
-  z-index: 30;
+  z-index: var(--layer-popover);
   inline-size: max-content;
   max-inline-size: 18rem;
   padding: var(--space-3) var(--space-4);
+  box-shadow: var(--shadow-4);
   border-radius: var(--radius-sm);
   color: var(--text-2);
   font-size: var(--fs-meta);

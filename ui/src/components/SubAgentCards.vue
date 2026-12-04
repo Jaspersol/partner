@@ -70,7 +70,7 @@ function fraction(job: AgentJobView): number {
   border-radius: var(--radius-sm);
   background: var(--glass-2);
   border: 1px solid var(--glass-edge);
-  box-shadow: var(--glass-hi), var(--shadow-1);
+  box-shadow: var(--shadow-1);
   font-size: var(--fs-meta);
 }
 

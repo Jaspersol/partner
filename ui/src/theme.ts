@@ -41,30 +41,26 @@ export function themeLabel(theme: Theme): string {
   return t(`theme.${theme}`)
 }
 
-/**
- * 「减弱透明效果」: the in-app switch for the glass. Same mechanism as the theme — a per-machine preference,
- * frontend only, expressed as an attribute the token sheet reads. `reduced` swaps every translucent layer for an
- * opaque one and turns the blur and the ambient wash off.
- */
+/** Optional frosted glass, stored per machine and expressed as an attribute consumed by the token sheet. */
 const GLASS_KEY = 'partner.glass'
 
-export function readReducedTransparency(): boolean {
+export function readGlass(): boolean {
   try {
-    return window.localStorage.getItem(GLASS_KEY) === 'off'
+    return window.localStorage.getItem(GLASS_KEY) === 'on'
   } catch {
     return false
   }
 }
 
-export function applyReducedTransparency(reduced: boolean): void {
-  if (reduced) {
-    document.documentElement.setAttribute('data-glass', 'off')
+export function applyGlass(enabled: boolean): void {
+  if (enabled) {
+    document.documentElement.setAttribute('data-glass', 'on')
   } else {
-    document.documentElement.removeAttribute('data-glass')
+    document.documentElement.setAttribute('data-glass', 'off')
   }
 
   try {
-    window.localStorage.setItem(GLASS_KEY, reduced ? 'off' : 'on')
+    window.localStorage.setItem(GLASS_KEY, enabled ? 'on' : 'off')
   } catch {
     // Without storage it still applies for this session.
   }

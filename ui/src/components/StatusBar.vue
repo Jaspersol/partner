@@ -36,7 +36,12 @@ const announcement = computed(() => (props.connected ? '' : t('status.disconnect
     model now lives in the composer and the rest was a sentence about nothing. What remains is what a reader has
     to act on or be warned about: no connection, a stale read, a delegated job they can stop.
   -->
-  <footer v-if="!connected || stale || job" class="statusbar">
+  <!--
+    Always rendered, and empty while everything is fine: a line that appears and disappears changes the height of
+    the page above it, so a connection blip or a delegated job starting moves every row of the list the reader is
+    looking at. The space is cheap; the jump is not.
+  -->
+  <footer class="statusbar">
     <!-- 401 is worth naming: it means the token, not the network. -->
     <span v-if="!connected" class="error" data-test="status">{{ connectionError }}</span>
     <span class="sr-only" role="status" aria-live="polite" data-test="status-announcer">{{ announcement }}</span>
@@ -88,8 +93,8 @@ const announcement = computed(() => (props.connected ? '' : t('status.disconnect
   gap: var(--space-2);
   padding: 0 var(--space-1) 0 var(--space-3);
   border-radius: var(--radius-pill);
-  background: var(--accent-soft);
-  color: var(--accent-pressed);
+  background: var(--selected);
+  color: var(--accent-text);
   white-space: nowrap;
 }
 

@@ -70,6 +70,9 @@ echo "== css (scoped classes not inheriting a global box model) =="
 # inheriting the shell's grid. See the script header.
 node scripts/check-css-names.mjs
 
+echo "== color tokens (no literal values outside the token sheet) =="
+node scripts/check-color-literals.mjs
+
 echo "== shell build entrypoints =="
 bash scripts/test-build-shell.sh
 

@@ -29,6 +29,8 @@ const disabled = ref<string[]>([])
 const baseline = ref<RuntimeSettings | null>(null)
 const error = ref('')
 const notice = ref('')
+/** Whether the first read has come back; before that, "no skills" would be a confident wrong answer. */
+const loadedOnce = ref(false)
 /** The skill whose full instructions are open in the drawer. */
 const reading = ref<SkillView | null>(null)
 const filter = ref('')
@@ -86,12 +88,13 @@ function hue(skill: SkillView): number {
 async function refresh() {
   error.value = ''
   try {
-    const [loaded, settings] = await Promise.all([props.api.skills(), props.api.settings()])
-    skills.value = loaded.skills
-    warnings.value = loaded.warnings
+    const [list, settings] = await Promise.all([props.api.skills(), props.api.settings()])
+    skills.value = list.skills
+    warnings.value = list.warnings
     baseline.value = settings
     disabled.value = [...settings.skills.disabled]
     stored.value = key(disabled.value)
+    loadedOnce.value = true
   } catch (failure) {
     error.value = String(failure)
   }
@@ -107,9 +110,9 @@ function reasonOf(failure: unknown): string {
  * adding a skill must not throw away a toggle the person has made but not saved yet.
  */
 async function reloadList() {
-  const loaded = await props.api.skills()
-  skills.value = loaded.skills
-  warnings.value = loaded.warnings
+  const list = await props.api.skills()
+  skills.value = list.skills
+  warnings.value = list.warnings
 }
 
 /** The server drops a deleted skill from the deny list; this keeps the page's copy of it in step. */
@@ -268,7 +271,12 @@ defineExpose({ refresh, hasUnsavedChanges })
           </ul>
         </details>
 
-        <p v-if="skills.length === 0" class="empty" data-test="skills-empty">
+        <div v-if="!loadedOnce" class="skeleton-stack" aria-hidden="true">
+          <div class="skeleton-line" />
+          <div class="skeleton-line" />
+          <div class="skeleton-line" />
+        </div>
+        <p v-else-if="skills.length === 0" class="empty" data-test="skills-empty">
           {{ t('还没有技能。上传或创建一个，或把技能放在') }} <code>&lt;workspace&gt;/skills/&lt;id&gt;/SKILL.md</code>{{ t('。') }}
         </p>
 
@@ -410,8 +418,9 @@ defineExpose({ refresh, hasUnsavedChanges })
 .warnings {
   padding: var(--space-3) var(--space-4);
   border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--warn) 12%, transparent);
-  color: var(--warn);
+  background: var(--warn-bg);
+  color: var(--warn-text);
+  border: 1px solid var(--warn-border);
   font-size: var(--fs-ui);
 }
 
@@ -462,32 +471,39 @@ defineExpose({ refresh, hasUnsavedChanges })
   block-size: 2.25rem;
   border-radius: 50%;
   font-weight: 600;
-  background: color-mix(in srgb, var(--disc, var(--accent)) 16%, transparent);
+  background: var(--disc-bg, var(--accent-soft));
   color: var(--disc, var(--accent));
+  box-shadow: 0 0 0 2px var(--accent-gradient);
 }
 
 .hue-0 {
   --disc: var(--tool-read);
+  --disc-bg: var(--tool-read-bg);
 }
 
 .hue-1 {
   --disc: var(--tool-write);
+  --disc-bg: var(--tool-write-bg);
 }
 
 .hue-2 {
   --disc: var(--tool-search);
+  --disc-bg: var(--tool-search-bg);
 }
 
 .hue-3 {
   --disc: var(--tool-web);
+  --disc-bg: var(--tool-web-bg);
 }
 
 .hue-4 {
   --disc: var(--tool-record);
+  --disc-bg: var(--tool-record-bg);
 }
 
 .hue-5 {
   --disc: var(--tool-agent);
+  --disc-bg: var(--tool-agent-bg);
 }
 
 .name {
@@ -534,7 +550,7 @@ defineExpose({ refresh, hasUnsavedChanges })
 
 .read.danger:hover:not(:disabled),
 .read.danger.is-armed {
-  background: color-mix(in srgb, var(--error) 12%, transparent);
-  color: var(--error);
+  background: var(--error-bg);
+  color: var(--error-text);
 }
 </style>

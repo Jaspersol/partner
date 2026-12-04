@@ -1,68 +1,109 @@
 /*
- * Design tokens.
- *
- * Token *names* are the ones styles.css and every component already use; only the values moved, from the
- * slate system to a warm-white / pure-black ground with translucent glass layers on top.
- *
- *   - Ground: --surface-0. Light is rgb(251 251 249), dark is #000. Nothing else may repaint the window.
- *   - Glass: --glass-1 for panels resting on the ground, --glass-2 for things that float over content. The
- *     blur (--glass-blur) is only ever applied to layers with something scrolling underneath them
- *     (top bar, composer dock, sidebar, popovers, drawers); flat cards get the tint, the edge and the
- *     highlight but no blur, because blur over a flat colour is cost without effect.
- *   - Inks and the accent are starting values. Contrast is measured on the worst surface each one can land on
- *     (a hovered row on translucent glass); the figures in the comments are those worst cases.
- *   - Three ways out of the glass: no backdrop-filter support, the OS's reduce-transparency flag, and the
- *     in-app "减弱透明效果" switch (html[data-glass='off']). All three swap --glass-* for opaque colours.
+ * Neutral surfaces, semantic states and interaction tokens. Glass is an optional treatment layered over the
+ * same opaque surface ladder; it never carries the page hierarchy on its own.
  */
 
 :root {
-  /* ---- ground & surfaces ----------------------------------------------------------------------- */
-  --surface-0: rgb(251 251 249);
-  --surface-1: var(--glass-1);
-  /* A step *down* onto something resting on a surface (hovered row, inset block). An alpha rather than a
-     solid so it works on the ground, on glass and on a glass popover alike. */
-  --surface-2: rgb(0 0 0 / 0.045);
+  /* ---- neutral ladder ------------------------------------------------------------------------- */
+  --bg: #F7F8FA;
+  --surface-1: #FFFFFF;
+  --surface-2: #F2F3F5;
+  --surface-3: #E9EBEF;
+  --surface-4: #DFE2E7;
+  --overlay: #FFFFFF;
+  --line: #E3E5E9;
+  --line-strong: #8A909C;
+  --scroll-thumb: #C4C9D1;
+  --scroll-thumb-hover: #8A909C;
 
-  /* ---- glass ---------------------------------------------------------------------------------- */
-  --glass-1: rgb(255 255 255 / 0.62);
-  --glass-2: rgb(255 255 255 / 0.8);
-  --glass-1-solid: #ffffff;
-  --glass-2-solid: #ffffff;
-  --glass-edge: rgb(0 0 0 / 0.07);
-  --glass-hi: inset 0 1px 0 rgb(255 255 255 / 0.7);
-  --glass-blur: blur(20px) saturate(160%);
-  /* The field fill sits inside a glass card, so it is a touch whiter than the card around it. */
-  --field-bg: rgb(255 255 255 / 0.72);
+  /* Compatibility aliases: components can migrate to the ladder incrementally. */
+  --surface-0: var(--bg);
+  --glass-1: var(--surface-1);
+  --glass-2: var(--overlay);
+  --glass-1-solid: var(--surface-1);
+  --glass-2-solid: var(--overlay);
+  --glass-edge: var(--line);
+  --glass-hi: none;
+  --glass-blur: none;
+  --glass-topbar: var(--bg);
+  --field-bg: var(--surface-1);
 
-  /* A very faint wash behind everything so the glass has something to refract. --ambient: 0 turns it off. */
-  --ambient: 1;
-  --ambient-a: rgb(255 214 170 / 0.22);
-  --ambient-b: rgb(170 196 255 / 0.2);
+  /* Glass is only applied when the reader opts in. */
+  --ambient: 0;
+  --ambient-a: rgb(37 99 235 / 8%);
+  --ambient-b: rgb(37 99 235 / 8%);
 
-  /* ---- borders --------------------------------------------------------------------------------- */
-  --line: var(--glass-edge);
-  /* The edge of a field or a switch: has to be found, so it keeps the 3:1 non-text floor (3.4:1 on the
-     ground, 3.6:1 on a white card). */
-  --line-strong: #8a8a84;
+  /* ---- text ----------------------------------------------------------------------------------- */
+  --text: #1B1F24;
+  --text-2: #495360;
+  --text-2-strong: #495360;
+  --text-3: #5F6773;
+  --text-4: #59616D;
+  --text-disabled: #9AA1AB;
 
-  /* ---- text ------------------------------------------------------------------------------------ */
-  --text: #1c1c1a; /* 16.5:1 on the ground */
-  --text-2: #55554f; /*  7.4:1 */
-  --text-3: #6b6b66; /*  5.2:1 on the ground, 4.8:1 on a hovered glass row */
+  /* ---- brand and interaction ----------------------------------------------------------------- */
+  --accent: #2563EB;
+  --accent-hover: #1D4ED8;
+  --accent-pressed: #1E40AF;
+  --on-accent: #FFFFFF;
+  --accent-text: #1D4ED8;
+  --accent-soft: rgb(37 99 235 / 8%);
+  --selected: #DCE7FF;
+  --selection: #DCE7FF;
+  --focus-ring: var(--accent);
+  --accent-gradient: linear-gradient(135deg, #2F6AFF, #1D4ED8);
+  --accent-gradient-ink: #FFFFFF;
+  --accent-gradient-soft: linear-gradient(135deg, rgb(47 107 255 / 8%), rgb(29 78 216 / 8%));
 
-  --accent: #2c5fd6; /*  5.4:1 on the ground */
-  --accent-soft: rgb(44 95 214 / 0.1);
-  --focus-ring: #8a8a84;
-  --accent-pressed: #244fb8;
-  --on-accent: #ffffff;
-  --warn: #a45206; /*  4.9:1 */
-  --error: #c81d31; /*  4.8:1 */
-  --ok: #15803d; /*  4.6:1 */
-  --selected: var(--accent-soft);
+  /* ---- semantic four-packs -------------------------------------------------------------------- */
+  --info-text: #1D4ED8;
+  --info-bg: #EAF1FF;
+  --info-border: #BFCEF7;
+  --info-solid: #1D4ED8;
+  --ok-text: #147D3B;
+  --ok-bg: #E8F6EC;
+  --ok-border: #BFE3CA;
+  --ok-solid: #147D3B;
+  --warn-text: #A16207;
+  --warn-bg: #FEF8EE;
+  --warn-border: #EBC68F;
+  --warn-solid: #A16207;
+  --error-text: #C81D31;
+  --error-bg: #FDECEE;
+  --error-border: #F6C6CC;
+  --error-solid: #C81D31;
+  --warn: var(--warn-text);
+  --ok: var(--ok-text);
+  --error: var(--error-text);
 
-  /* ---- shadows --------------------------------------------------------------------------------- */
-  --shadow-1: 0 1px 2px rgb(0 0 0 / 4%);
-  --shadow-3: 0 1px 3px rgb(0 0 0 / 5%), 0 2px 8px rgb(0 0 0 / 4%);
+  /* ---- shadows and scrim ---------------------------------------------------------------------- */
+  --shadow-1: 0 1px 2px rgb(16 24 40 / 5%);
+  --shadow-2: 0 2px 6px rgb(16 24 40 / 7%);
+  --shadow-3: 0 4px 12px rgb(16 24 40 / 8%);
+  --shadow-4: 0 8px 24px rgb(16 24 40 / 12%);
+  --shadow-5: 0 20px 48px rgb(16 24 40 / 18%);
+  --scrim: rgb(15 23 42 / 45%);
+  --ring: 0 0 0 1px rgb(16 24 40 / 6%);
+
+  /* ---- tool-family tones ---------------------------------------------------------------------- */
+  --tool-shell: #B45309;
+  --tool-shell-bg: #FFF4E8;
+  --tool-read: #2563EB;
+  --tool-read-bg: #EAF1FF;
+  --tool-write: #7C4DEB;
+  --tool-write-bg: #F2EDFF;
+  --tool-search: #0A7F47;
+  --tool-search-bg: #E8F6EC;
+  --tool-web: #0A7A86;
+  --tool-web-bg: #E5F6F7;
+  --tool-record: #7C2D12;
+  --tool-record-bg: #F7E9E4;
+  --tool-schedule: #5B6675;
+  --tool-schedule-bg: #E9EDF2;
+  --tool-agent: #C81E6E;
+  --tool-agent-bg: #FCE8F1;
+  --tool-control: #6E6A63;
+  --tool-control-bg: #F0EEEA;
 
   /* ---- radii & spacing ------------------------------------------------------------------------- */
   --radius-sm: 0.5rem; /* 8   controls: inputs, buttons, chips */
@@ -90,6 +131,9 @@
   --fs-h1: 1.5rem;
 
   --font-mono: 'Cascadia Mono', Consolas, 'Courier New', monospace;
+  /* How wide a line of conversation prose may get. `ch` rather than a rem because it is a property of the
+     glyphs: the same measure is 68 characters whatever the reader's font size is. Applied to the prose inside
+     an assistant bubble, not to the bubble, so a short answer is not squeezed into a narrow box. */
   --measure: 68ch;
 
   /* ---- layout ---------------------------------------------------------------------------------- */
@@ -103,125 +147,232 @@
   --motion-slow: 250ms;
   --ease: ease;
 
-  /* ---- tool families (toolAppearance.ts) ------------------------------------------------------- */
-  --tool-shell: #a8571a;
-  --tool-read: #2c5fd6;
-  --tool-write: #8a4bd0;
-  --tool-search: #15803d;
-  --tool-web: #0a8f96;
-  --tool-record: #a45206;
-  --tool-schedule: #55554f;
-  --tool-agent: #c2185b;
-  --tool-control: #55554f;
+  /* ---- layers ----------------------------------------------------------------------------------
+     One ladder, so "what covers what" is a property of the system rather than of whichever number somebody
+     typed. Every floating layer names the step it sits on; a new layer picks a step instead of inventing a
+     number between two existing ones, which is how a drawer ends up under a tooltip it should be above.
+
+       topbar     the bar the page scrolls under
+       sidebar    the rail, above the top bar so its edge reads through it
+       dock       the composer stack, above the bar it overlaps at narrow widths
+       savebar    the page's own save control, above its dock
+       popover    a menu or a hint opened from a control
+       overlay    a drawer or a dialog covering the page
+       toast      a transient sentence, above everything including a modal */
+  --layer-topbar: 10;
+  --layer-sidebar: 12;
+  --layer-dock: 15;
+  --layer-savebar: 20;
+  --layer-popover: 30;
+  --layer-overlay: 40;
+  --layer-toast: 80;
+
 }
 
-/* Dark is a token rewrite, never a component change. It follows the OS unless the reader picked a side,
-   which is what the two selectors below express (keep their bodies identical). */
+/* Dark preserves the same surface roles with a separate neutral ladder. */
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme='light']) {
-    --surface-0: #000000;
-    --surface-2: rgb(255 255 255 / 0.07);
-    --glass-1: rgb(255 255 255 / 0.06);
-    --glass-2: rgb(255 255 255 / 0.1);
-    --glass-1-solid: #101010;
-    --glass-2-solid: #181818;
-    --glass-edge: rgb(255 255 255 / 0.1);
-    --glass-hi: inset 0 1px 0 rgb(255 255 255 / 0.08);
-    --field-bg: rgb(255 255 255 / 0.05);
-    --ambient-a: rgb(120 140 255 / 0.1);
-    --ambient-b: rgb(255 255 255 / 0.05);
-    --line-strong: #74746e;
-    --text: #f5f5f2; /* 19:1 */
-    --text-2: #b8b8b2; /* 10.6:1 */
-    --text-3: #8f8f89; /*  6.3:1 on black, 5.2:1 on a hovered glass row */
-    --accent: #6aa5fa;
-    --accent-soft: rgb(106 165 250 / 0.16);
-    --focus-ring: #a4a49e;
-    --accent-pressed: #9bc3fc;
-    --on-accent: #000000;
-    --warn: #fbbf24;
-    --error: #fb7185;
-    --ok: #4ade80;
-    --shadow-1: 0 1px 2px rgb(0 0 0 / 50%);
-    --shadow-3: 0 1px 3px rgb(0 0 0 / 60%), 0 2px 8px rgb(0 0 0 / 40%);
-    --tool-shell: #e0a458;
-    --tool-read: #6aa5fa;
-    --tool-write: #c39cf0;
-    --tool-search: #4ade80;
-    --tool-web: #5fd0d6;
-    --tool-record: #fbbf24;
-    --tool-schedule: #b8b8b2;
-    --tool-agent: #f07ba8;
-    --tool-control: #b8b8b2;
+    --bg: #0B0D10;
+    --surface-1: #14161A;
+    --surface-2: #1B1E23;
+    --surface-3: #23272D;
+    --surface-4: #2C3138;
+    --overlay: #1B1E23;
+    --line: #2A2F36;
+    --line-strong: #646C79;
+    --scroll-thumb: #404750;
+    --scroll-thumb-hover: #646C79;
+    --text: #F4F5F7;
+    --text-2: #ADB4BD;
+    --text-2-strong: #ADB4BD;
+    --text-3: #8A93A0;
+    --text-4: #9AA3B0;
+    --text-disabled: #5A626E;
+    --accent: #5B9BFF;
+    --accent-hover: #7FB0FF;
+    --accent-pressed: #93BFFF;
+    --on-accent: #0B0D10;
+    --accent-text: #7FB0FF;
+    --accent-soft: rgb(91 155 255 / 10%);
+    --selected: #1D2E4D;
+    --selection: #1D2E4D;
+    --focus-ring: var(--accent);
+    --accent-gradient: linear-gradient(135deg, #5B9BFF, #7FB0FF);
+    --accent-gradient-ink: #0B0D10;
+    --accent-gradient-soft: linear-gradient(135deg, rgb(91 155 255 / 10%), rgb(127 176 255 / 10%));
+    --info-text: #7FB0FF;
+    --info-bg: #16233A;
+    --info-border: #27436F;
+    --info-solid: #7FB0FF;
+    --ok-text: #4ADE80;
+    --ok-bg: #12261A;
+    --ok-border: #1F4A2C;
+    --ok-solid: #4ADE80;
+    --warn-text: #FACC15;
+    --warn-bg: #2B2410;
+    --warn-border: #54411A;
+    --warn-solid: #FACC15;
+    --error-text: #FB7185;
+    --error-bg: #2C1418;
+    --error-border: #5A2530;
+    --error-solid: #FB7185;
+    --warn: var(--warn-text);
+    --ok: var(--ok-text);
+    --error: var(--error-text);
+    --glass-topbar: var(--bg);
+    --shadow-1: var(--ring), 0 1px 2px rgb(0 0 0 / 45%);
+    --shadow-2: var(--ring), 0 2px 6px rgb(0 0 0 / 55%);
+    --shadow-3: var(--ring), 0 4px 12px rgb(0 0 0 / 60%);
+    --shadow-4: var(--ring), 0 8px 24px rgb(0 0 0 / 68%);
+    --shadow-5: var(--ring), 0 20px 48px rgb(0 0 0 / 74%);
+    --scrim: rgb(0 0 0 / 64%);
+    --ring: 0 0 0 1px rgb(255 255 255 / 6%);
+    --tool-shell: #F0A868;
+    --tool-shell-bg: #342417;
+    --tool-read: #7FB0FF;
+    --tool-read-bg: #16233A;
+    --tool-write: #B79CFA;
+    --tool-write-bg: #251B3C;
+    --tool-search: #5FD39A;
+    --tool-search-bg: #142A20;
+    --tool-web: #5FD0D6;
+    --tool-web-bg: #142A2E;
+    --tool-record: #D98B5F;
+    --tool-record-bg: #321F18;
+    --tool-schedule: #A9B0BA;
+    --tool-schedule-bg: #22272E;
+    --tool-agent: #F58BB4;
+    --tool-agent-bg: #331A27;
+    --tool-control: #C2B8AC;
+    --tool-control-bg: #292723;
   }
 }
 
 :root[data-theme='dark'] {
-  --surface-0: #000000;
-  --surface-2: rgb(255 255 255 / 0.07);
-  --glass-1: rgb(255 255 255 / 0.06);
-  --glass-2: rgb(255 255 255 / 0.1);
-  --glass-1-solid: #101010;
-  --glass-2-solid: #181818;
-  --glass-edge: rgb(255 255 255 / 0.1);
-  --glass-hi: inset 0 1px 0 rgb(255 255 255 / 0.08);
-  --field-bg: rgb(255 255 255 / 0.05);
-  --ambient-a: rgb(120 140 255 / 0.1);
-  --ambient-b: rgb(255 255 255 / 0.05);
-  --line-strong: #74746e;
-  --text: #f5f5f2;
-  --text-2: #b8b8b2;
-  --text-3: #8f8f89;
-  --accent: #6aa5fa;
-  --accent-soft: rgb(106 165 250 / 0.16);
-  --focus-ring: #a4a49e;
-  --accent-pressed: #9bc3fc;
-  --on-accent: #000000;
-  --warn: #fbbf24;
-  --error: #fb7185;
-  --ok: #4ade80;
-  --shadow-1: 0 1px 2px rgb(0 0 0 / 50%);
-  --shadow-3: 0 1px 3px rgb(0 0 0 / 60%), 0 2px 8px rgb(0 0 0 / 40%);
-  --tool-shell: #e0a458;
-  --tool-read: #6aa5fa;
-  --tool-write: #c39cf0;
-  --tool-search: #4ade80;
-  --tool-web: #5fd0d6;
-  --tool-record: #fbbf24;
-  --tool-schedule: #b8b8b2;
-  --tool-agent: #f07ba8;
-  --tool-control: #b8b8b2;
+  --bg: #0B0D10;
+  --surface-1: #14161A;
+  --surface-2: #1B1E23;
+  --surface-3: #23272D;
+  --surface-4: #2C3138;
+  --overlay: #1B1E23;
+  --line: #2A2F36;
+  --line-strong: #646C79;
+  --scroll-thumb: #404750;
+  --scroll-thumb-hover: #646C79;
+  --text: #F4F5F7;
+  --text-2: #ADB4BD;
+  --text-2-strong: #ADB4BD;
+  --text-3: #8A93A0;
+  --text-4: #9AA3B0;
+  --text-disabled: #5A626E;
+  --accent: #5B9BFF;
+  --accent-hover: #7FB0FF;
+  --accent-pressed: #93BFFF;
+  --on-accent: #0B0D10;
+  --accent-text: #7FB0FF;
+  --accent-soft: rgb(91 155 255 / 10%);
+  --selected: #1D2E4D;
+  --selection: #1D2E4D;
+  --focus-ring: var(--accent);
+  --accent-gradient: linear-gradient(135deg, #5B9BFF, #7FB0FF);
+  --accent-gradient-ink: #0B0D10;
+  --accent-gradient-soft: linear-gradient(135deg, rgb(91 155 255 / 10%), rgb(127 176 255 / 10%));
+  --info-text: #7FB0FF;
+  --info-bg: #16233A;
+  --info-border: #27436F;
+  --info-solid: #7FB0FF;
+  --ok-text: #4ADE80;
+  --ok-bg: #12261A;
+  --ok-border: #1F4A2C;
+  --ok-solid: #4ADE80;
+  --warn-text: #FACC15;
+  --warn-bg: #2B2410;
+  --warn-border: #54411A;
+  --warn-solid: #FACC15;
+  --error-text: #FB7185;
+  --error-bg: #2C1418;
+  --error-border: #5A2530;
+  --error-solid: #FB7185;
+  --warn: var(--warn-text);
+  --ok: var(--ok-text);
+  --error: var(--error-text);
+  --glass-topbar: var(--bg);
+  --shadow-1: var(--ring), 0 1px 2px rgb(0 0 0 / 45%);
+  --shadow-2: var(--ring), 0 2px 6px rgb(0 0 0 / 55%);
+  --shadow-3: var(--ring), 0 4px 12px rgb(0 0 0 / 60%);
+  --shadow-4: var(--ring), 0 8px 24px rgb(0 0 0 / 68%);
+  --shadow-5: var(--ring), 0 20px 48px rgb(0 0 0 / 74%);
+  --scrim: rgb(0 0 0 / 64%);
+  --ring: 0 0 0 1px rgb(255 255 255 / 6%);
+  --tool-shell: #F0A868;
+  --tool-shell-bg: #342417;
+  --tool-read: #7FB0FF;
+  --tool-read-bg: #16233A;
+  --tool-write: #B79CFA;
+  --tool-write-bg: #251B3C;
+  --tool-search: #5FD39A;
+  --tool-search-bg: #142A20;
+  --tool-web: #5FD0D6;
+  --tool-web-bg: #142A2E;
+  --tool-record: #D98B5F;
+  --tool-record-bg: #321F18;
+  --tool-schedule: #A9B0BA;
+  --tool-schedule-bg: #22272E;
+  --tool-agent: #F58BB4;
+  --tool-agent-bg: #331A27;
+  --tool-control: #C2B8AC;
+  --tool-control-bg: #292723;
 }
 
-/* ---- the three ways out of the glass ----------------------------------------------------------------
-   All three land on the same rule so they cannot drift: opaque layers, no blur, no ambient wash. They sit
-   after both theme blocks on purpose — equal specificity, so source order decides. */
-:root[data-glass='off'] {
-  --glass-1: var(--glass-1-solid);
-  --glass-2: var(--glass-2-solid);
-  --field-bg: var(--glass-1-solid);
-  --glass-blur: none;
-  --ambient: 0;
+/* Explicit opt-in; system transparency preferences and unsupported blur keep glass disabled. */
+:root[data-glass='on'] {
+  --glass-1: rgb(255 255 255 / 82%);
+  --glass-2: rgb(255 255 255 / 88%);
+  --glass-blur: blur(20px) saturate(160%);
+  --glass-topbar: rgb(247 248 250 / 82%);
+  --glass-blur: blur(20px) saturate(160%);
+  --ambient: 1;
+  --ambient-a: rgb(37 99 235 / 8%);
+  --ambient-b: rgb(37 99 235 / 8%);
 }
 
-/* `:root:root` (0,2,0) so these tie with the theme blocks above and win on source order. A bare `:root`
-   would lose to them in exactly the dark case, where the glass is thinnest and the fallback matters most. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light'])[data-glass='on'] {
+    --glass-1: rgb(20 22 26 / 82%);
+    --glass-2: rgb(27 30 35 / 88%);
+    --glass-topbar: rgb(11 13 16 / 82%);
+    --ambient-a: rgb(91 155 255 / 8%);
+    --ambient-b: rgb(91 155 255 / 8%);
+  }
+}
+
+:root[data-theme='dark'][data-glass='on'] {
+  --glass-1: rgb(20 22 26 / 82%);
+  --glass-2: rgb(27 30 35 / 88%);
+  --glass-topbar: rgb(11 13 16 / 82%);
+  --ambient-a: rgb(91 155 255 / 8%);
+  --ambient-b: rgb(91 155 255 / 8%);
+}
+
 @media (prefers-reduced-transparency: reduce) {
-  :root:root {
-    --glass-1: var(--glass-1-solid);
-    --glass-2: var(--glass-2-solid);
-    --field-bg: var(--glass-1-solid);
+  :root:root[data-glass='on'],
+  :root:root:not([data-theme='light'])[data-glass='on'],
+  :root:root[data-theme='dark'][data-glass='on'] {
+    --glass-1: var(--surface-1);
+    --glass-2: var(--overlay);
     --glass-blur: none;
+    --glass-topbar: var(--bg);
     --ambient: 0;
   }
 }
 
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  :root:root {
-    --glass-1: var(--glass-1-solid);
-    --glass-2: var(--glass-2-solid);
-    --field-bg: var(--glass-1-solid);
-    --glass-blur: none;
+  :root:root[data-glass='on'],
+  :root:root:not([data-theme='light'])[data-glass='on'],
+  :root:root[data-theme='dark'][data-glass='on'] {
+    --glass-1: var(--surface-1);
+    --glass-2: var(--overlay);
+    --glass-topbar: var(--bg);
     --ambient: 0;
   }
 }

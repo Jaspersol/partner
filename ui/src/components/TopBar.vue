@@ -125,20 +125,19 @@ const announcement = computed(() => {
 </template>
 
 <style scoped>
-/* A glass bar the page scrolls under. It is transparent enough that the page reads through it and blurred
-   enough that the text underneath does not fight the title. */
+/* The page scrolls under this brand strip; glass is an explicit preference. */
 .topbar {
   position: absolute;
   inset-block-start: 0;
   inset-inline: 0;
-  z-index: 10;
+  z-index: var(--layer-topbar);
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-3);
   padding: 0 var(--space-5);
   block-size: var(--topbar-h);
-  background: color-mix(in srgb, var(--surface-0) 62%, transparent);
+  background: var(--glass-topbar);
   -webkit-backdrop-filter: var(--glass-blur);
   backdrop-filter: var(--glass-blur);
 }
@@ -187,8 +186,8 @@ const announcement = computed(() => {
 }
 
 .badge-error {
-  color: var(--error);
-  background: color-mix(in srgb, var(--error) 10%, transparent);
+  color: var(--error-text);
+  background: var(--error-bg);
 }
 
 @container shell (max-width: 40rem) {

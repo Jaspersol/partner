@@ -116,7 +116,9 @@ const summary = computed(() => {
 }
 
 .thinking.is-running {
-  background: var(--accent-soft);
+  background: var(--info-bg);
+  color: var(--info-text);
+  border-color: var(--info-border);
 }
 
 summary {
