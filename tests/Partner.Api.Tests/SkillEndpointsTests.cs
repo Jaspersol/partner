@@ -12,6 +12,8 @@ namespace Partner.Api.Tests;
 /// </summary>
 public sealed class SkillEndpointsTests : ApiFixture
 {
+    private const string BundledSkillId = "partner-config";
+
     protected override string WorkspaceName => "partner-skills-tests";
 
     protected override string ReadinessPath => "/api/skills";
@@ -48,10 +50,36 @@ public sealed class SkillEndpointsTests : ApiFixture
 
     private async Task<List<string>> SkillIdsAsync() =>
         (await _http.GetFromJsonAsync<JsonElement>("/api/skills")).GetProperty("skills")
-            .EnumerateArray().Select(skill => skill.GetProperty("skillId").GetString()!).ToList();
+            .EnumerateArray().Where(skill => !skill.GetProperty("bundled").GetBoolean())
+            .Select(skill => skill.GetProperty("skillId").GetString()!).ToList();
 
     private static async Task<string> ErrorAsync(HttpResponseMessage response) =>
         (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetString()!;
+
+    [Fact]
+    public async Task Bundled_skill_is_enabled_in_a_new_workspace_and_a_user_skill_can_override_it()
+    {
+        var listing = await _http.GetFromJsonAsync<JsonElement>("/api/skills");
+        var builtin = Assert.Single(listing.GetProperty("skills").EnumerateArray());
+        Assert.Equal(BundledSkillId, builtin.GetProperty("skillId").GetString());
+        Assert.True(builtin.GetProperty("enabled").GetBoolean());
+        Assert.True(builtin.GetProperty("bundled").GetBoolean());
+        Assert.Contains("runtime.json", builtin.GetProperty("instructions").GetString());
+        Assert.Equal(HttpStatusCode.OK, (await _http.DeleteAsync($"/api/skills/{BundledSkillId}")).StatusCode);
+
+        var settings = await _http.GetFromJsonAsync<JsonElement>("/api/settings");
+        var revision = settings.GetProperty("revision").GetInt32();
+        (await _http.PutAsJsonAsync("/api/settings", JsonSerializer.Deserialize<JsonElement>($"{{\"revision\":{revision},\"skills\":{{\"disabled\":[\"{BundledSkillId}\"]}}}}"))).EnsureSuccessStatusCode();
+        listing = await _http.GetFromJsonAsync<JsonElement>("/api/skills");
+        Assert.False(Assert.Single(listing.GetProperty("skills").EnumerateArray()).GetProperty("enabled").GetBoolean());
+
+        (await CreateAsync(BundledSkillId, instructions: "Local instructions.")).EnsureSuccessStatusCode();
+        listing = await _http.GetFromJsonAsync<JsonElement>("/api/skills");
+        var local = Assert.Single(listing.GetProperty("skills").EnumerateArray());
+        Assert.False(local.GetProperty("bundled").GetBoolean());
+        Assert.True(local.GetProperty("enabled").GetBoolean());
+        Assert.Contains("Local instructions.", local.GetProperty("instructions").GetString());
+    }
 
     [Fact]
     public async Task Creating_a_skill_writes_a_SKILL_md_the_scanner_accepts()
@@ -60,7 +88,8 @@ public sealed class SkillEndpointsTests : ApiFixture
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var listing = await _http.GetFromJsonAsync<JsonElement>("/api/skills");
-        var skill = Assert.Single(listing.GetProperty("skills").EnumerateArray());
+        var skill = Assert.Single(listing.GetProperty("skills").EnumerateArray(),
+            item => !item.GetProperty("bundled").GetBoolean());
         Assert.Equal("code-review", skill.GetProperty("skillId").GetString());
         Assert.Equal("Code review", skill.GetProperty("name").GetString());
         Assert.Contains("Be kind.", skill.GetProperty("instructions").GetString());

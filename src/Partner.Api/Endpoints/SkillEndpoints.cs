@@ -2,6 +2,7 @@ using System.IO.Compression;
 using System.Text;
 using System.Text.RegularExpressions;
 using Partner.Api.Settings;
+using Partner.Api.Skills;
 using Partner.Core.Agent.Skills;
 
 namespace Partner.Api.Endpoints;
@@ -86,6 +87,7 @@ public static partial class SkillEndpoints
                 throw;
             }
 
+            EnableSkill(ctx, skillId);
             consumer.ReloadSkills();
             return Results.Ok(new { skillId, name });
         });
@@ -186,6 +188,7 @@ public static partial class SkillEndpoints
                 Directory.CreateDirectory(Path.GetDirectoryName(target)!);
                 Directory.Move(probeSkill, target);
 
+                EnableSkill(ctx, skillId);
                 consumer.ReloadSkills();
                 return Results.Ok(new { skillId, name = skill.Name });
             }
@@ -205,6 +208,20 @@ public static partial class SkillEndpoints
             var target = SkillPath(workspace, skillId);
             if (!Directory.Exists(target))
             {
+                if (skillId == PartnerSkills.ConfigId)
+                {
+                    ctx.Settings.Update(settings => settings.Skills.Disabled.Contains(skillId, StringComparer.Ordinal)
+                        ? settings with
+                        {
+                            Skills = new SkillSettings
+                            {
+                                Disabled = settings.Skills.Disabled.Where(id => id != skillId).ToList(),
+                            },
+                        }
+                        : null);
+                    consumer.ReloadSkills();
+                    return Results.Ok(new { deleted = skillId });
+                }
                 return Results.NotFound(new { error = $"没有叫 '{skillId}' 的技能。" });
             }
 
@@ -228,6 +245,17 @@ public static partial class SkillEndpoints
 
     private static bool IsValidId(string skillId) =>
         skillId.Length is > 0 and <= MaxIdLength && IdPattern().IsMatch(skillId);
+
+    private static void EnableSkill(ApiContext context, string skillId) =>
+        context.Settings.Update(settings => settings.Skills.Disabled.Contains(skillId, StringComparer.Ordinal)
+            ? settings with
+            {
+                Skills = new SkillSettings
+                {
+                    Disabled = settings.Skills.Disabled.Where(id => !string.Equals(id, skillId, StringComparison.Ordinal)).ToList(),
+                },
+            }
+            : null);
 
     private static bool HasLineBreak(string text) => text.Contains('\n') || text.Contains('\r');
 

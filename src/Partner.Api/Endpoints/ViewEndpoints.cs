@@ -10,7 +10,7 @@ using Partner.Core.Memory;
 using Partner.Core.Media;
 using Partner.Core.Queue;
 using Partner.Core.Sessions;
-using Partner.Core.Agent.Skills;
+using Partner.Api.Skills;
 
 namespace Partner.Api.Endpoints;
 
@@ -890,7 +890,7 @@ public static class ViewEndpoints
         app.MapGet("/api/skills", () =>
         {
             var disabled = ctx.Settings.Load().Skills.Disabled.ToHashSet(StringComparer.Ordinal);
-            var loaded = new SkillLoader().Load(workspace);
+            var loaded = PartnerSkills.Load(workspace);
 
             return Results.Ok(new
             {
@@ -900,6 +900,7 @@ public static class ViewEndpoints
                     name = skill.Name,
                     description = skill.Description,
                     enabled = !disabled.Contains(skill.SkillId),
+                    bundled = PartnerSkills.IsBundled(skill),
 
                     // Carried so the view can show what a skill says without opening the file.
                     instructions = skill.Instructions,

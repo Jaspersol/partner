@@ -40,12 +40,10 @@ description: 审查一次代码改动并指出风险
 每轮开始前，系统提示会加入以下形式的列表：
 
 ```
-Available skills (load one with the skill tool before using it):
+Available skills (call load_skill when the user names an enabled skill or the task matches its description):
 - <技能 ID> — <名称>: <描述>
 ```
 
 没有技能时不会注入这段内容。
 
-## 已知限制
-
-提示文本要求模型在使用技能前先通过 skill 工具加载，但目前代码中没有找到注册该工具的位置。因此模型现在只能看到技能 ID、名称和描述，无法读取步骤正文。此功能仍待补充。
+技能正文通过 `load_skill` 工具按需读取。应用内置 `partner-config` 技能，用于解答 Partner 的数据路径、设置参数和生效方式。可以在技能页停用它，也可以通过工作区中的同名技能覆盖它。助手可以通过 `partner_config` 查询实际路径和运行设置，通过 `partner_app_list` 和 `partner_app_read` 查看安装目录。

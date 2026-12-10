@@ -34,13 +34,13 @@ public static class ApiHost
         workspace = Path.GetFullPath(workspace);
 
         var context = await ApiContext.OpenAsync(workspace, clock, port).ConfigureAwait(false);
-        var consumer = ConsumerHost.Create(context, workspace);
+        var package = enginePackage ?? new EnginePackage(EnginePackage.ResolveAppDir(), workspace);
+        var consumer = ConsumerHost.Create(context, workspace, package);
 
         // A job that was running when the process last stopped never reported; say so to the main agent now,
         // before anything new can start.
         await consumer.Agents.RecoverAsync().ConfigureAwait(false);
         var voice = VoiceHost.Create(context, components ?? new WasapiVoiceComponents(), () => consumer.LiveAssistant);
-        var package = enginePackage ?? new EnginePackage(EnginePackage.ResolveAppDir(), workspace);
         var localEngines = new LocalEngineHost(package.AppDir);
         localEngines.SetDesired(context.Settings.Load().Local);
         var updateService = updates ?? new UpdateService();

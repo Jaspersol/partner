@@ -132,6 +132,8 @@ public sealed class PetAssetStore
         _models = Path.Combine(_root, "models");
     }
 
+    internal string Root => _root;
+
     /// <summary>The last problem the pet runtime reported, or null once it has been acknowledged.</summary>
     public string? LastError
     {

@@ -296,6 +296,7 @@ defineExpose({ refresh, hasUnsavedChanges })
                   <Icon name="file" :size="14" /> {{ t('查看说明') }}
                 </button>
                 <button
+                  v-if="!skill.bundled"
                   class="ghost read danger"
                   :class="{ 'is-armed': armed === skill.skillId }"
                   data-test="skills-delete"

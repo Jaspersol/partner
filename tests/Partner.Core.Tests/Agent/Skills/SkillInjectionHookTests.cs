@@ -9,7 +9,7 @@ namespace Partner.Core.Tests.Agent.Skills;
 /// </summary>
 public sealed class SkillInjectionHookTests
 {
-    private const string Header = "Available skills (load one with the skill tool before using it):";
+    private const string Header = "Available skills (call load_skill when the user names an enabled skill or the task matches its description):";
 
     [Fact]
     public async Task RunAsync_InjectsOneBlockWithBothSkillsInRegistryOrder()

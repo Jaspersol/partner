@@ -7,7 +7,7 @@ namespace Partner.Core.Agent.Skills;
 /// Injects the current skill list into the system prompt.
 /// <para>The injected format is a contract other modules depend on:</para>
 /// <code>
-/// Available skills (load one with the skill tool before using it):
+/// Available skills (call load_skill when the user names an enabled skill or the task matches its description):
 /// - &lt;skillId&gt; — &lt;name&gt;: &lt;description&gt;
 /// </code>
 /// <para>
@@ -17,7 +17,7 @@ namespace Partner.Core.Agent.Skills;
 /// </summary>
 public sealed class SkillInjectionHook : AgentHookBase
 {
-    private const string Header = "Available skills (load one with the skill tool before using it):";
+    private const string Header = "Available skills (call load_skill when the user names an enabled skill or the task matches its description):";
 
     private readonly ISkillRegistry _registry;
 

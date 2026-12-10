@@ -40,12 +40,10 @@ Adding or removing a skill takes effect on the next turn and does not require a 
 At the beginning of each turn, the system prompt receives a list in this form:
 
 ```
-Available skills (load one with the skill tool before using it):
+Available skills (call load_skill when the user names an enabled skill or the task matches its description):
 - <skill-id> — <name>: <description>
 ```
 
 No list is added when there are no skills.
 
-## Known limitation
-
-The instruction tells the model to load a skill with the skill tool before using it, but the current code contains no registration for that tool. For now the model can see only the ID, name and description, not the procedure itself. This still needs to be implemented.
+The assistant reads skill instructions with `load_skill` on demand. Partner includes the `partner-config` skill for data paths, settings and when changes take effect. You can disable it on the Skills page or override it with a workspace skill of the same ID. The assistant can query paths and live settings with `partner_config` and inspect the installation directory with `partner_app_list` and `partner_app_read`.

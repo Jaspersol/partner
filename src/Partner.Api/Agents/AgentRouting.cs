@@ -1,6 +1,8 @@
 using Partner.Api.Settings;
+using Partner.Api.Skills;
 using Partner.Core.Agent;
 using Partner.Core.Agent.Delegation;
+using Partner.Core.Agent.Skills;
 using Partner.Core.Agent.Tools;
 using Partner.Core.Agent.Web;
 using Partner.Desktop.Tools;
@@ -50,7 +52,8 @@ public static class AgentRouting
 
     internal static NativeToolKind ClassifyNativeTool(string name)
     {
-        if (name == TaskReportTool.ToolName) return NativeToolKind.Information;
+        if (name is TaskReportTool.ToolName or LoadSkillTool.ToolName or PartnerConfigTool.ToolName
+            or PartnerConfigTool.AppListName or PartnerConfigTool.AppReadName) return NativeToolKind.Information;
         foreach (var binding in MainTools)
             if (binding.Name == name) return binding.Kind;
         foreach (var family in ToolFamilies)

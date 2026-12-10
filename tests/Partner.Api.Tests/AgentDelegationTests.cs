@@ -563,7 +563,7 @@ public sealed class AgentDelegationTests : ApiFixture, IDisposable
         // Timed-task and history tools are always the main agent's. Nothing else.
         var (fresh, _) = await ToolsAsync();
         Assert.Equal(
-            new[] { "schedule_create", "schedule_delete", "schedule_list", "session_history", "web_fetch", "web_search" },
+            new[] { "load_skill", "partner_app_list", "partner_app_read", "partner_config", "schedule_create", "schedule_delete", "schedule_list", "session_history", "web_fetch", "web_search" },
             fresh.OrderBy(name => name, StringComparer.Ordinal));
 
         // Files on, no file-read agent: "no scenario configured" means the main agent reads. The web tools are

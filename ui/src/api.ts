@@ -184,6 +184,7 @@ export interface McpSettings {
 
 /** One workspace skill, as the read endpoint reports it. */
 export interface SkillView {
+  bundled?: boolean
   skillId: string
   name: string
   description: string

@@ -19,6 +19,9 @@
     <ProjectReference Include="../Partner.Voice/Partner.Voice.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <EmbeddedResource Include="Skills/partner-config/SKILL.md" LogicalName="Partner.Api.Skills.partner-config" />
+  </ItemGroup>
+  <ItemGroup>
     <!-- The settings-page verdicts are pure functions and must be testable without a microphone: the rule
          they encode ("no signal means red, not green") is what a dead device used to hide behind. -->
     <InternalsVisibleTo Include="Partner.Api.Tests" />

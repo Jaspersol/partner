@@ -92,7 +92,7 @@ public sealed class SkillLoader
                 continue;
             }
 
-            var skill = Parse(skillId, directory, skillFile, warnings);
+            var skill = Parse(skillId, directory, skillFile, File.ReadAllText(skillFile), warnings);
             if (skill is not null)
             {
                 skills.Add(skill);
@@ -113,10 +113,8 @@ public sealed class SkillLoader
     /// <summary>
     /// Parses one <c>SKILL.md</c>; invalid content records a warning and returns <see langword="null"/>.
     /// </summary>
-    private SkillDefinition? Parse(string skillId, string directory, string skillFile, List<string> warnings)
+    public SkillDefinition? Parse(string skillId, string directory, string skillFile, string text, List<string> warnings)
     {
-        var text = File.ReadAllText(skillFile);
-
         // Tolerate a UTF-8 BOM: otherwise the first line would not be exactly ---.
         if (text.Length > 0 && text[0] == '\uFEFF')
         {

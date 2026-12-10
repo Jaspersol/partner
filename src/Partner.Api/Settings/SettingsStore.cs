@@ -60,6 +60,11 @@ public sealed class SettingsStore
 
     public string Path => _path;
 
+    public bool ModelApiKeySetEnvironmentVariable => _modelApiKeySetEnvironmentVariable;
+
+    private readonly bool _modelApiKeySetEnvironmentVariable =
+        !string.IsNullOrEmpty(Environment.GetEnvironmentVariable(Partner.Core.Agent.Llm.HttpLlmClient.ApiKeyVariable));
+
     /// <summary>
     /// Bumped after every successful <see cref="Save"/>. The pet window polls for settings changes and cannot
     /// diff the whole document on every tick, so this counter is what tells it "read the new settings".

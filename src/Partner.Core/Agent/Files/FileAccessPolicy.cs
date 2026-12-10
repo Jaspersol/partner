@@ -42,8 +42,10 @@ public sealed class FileAccessPolicy
     private readonly IReadOnlyList<string> _roots;
     private readonly IReadOnlyList<string> _realRoots;
     private readonly IReadOnlyList<string> _deniedDirectories;
+    private readonly IReadOnlyList<string> _deniedTargets;
     private readonly IReadOnlyList<string?> _canonicalRoots;
     private readonly IReadOnlyList<string?> _canonicalDeniedDirectories;
+    private readonly IReadOnlyList<string?> _canonicalDeniedTargets;
 
     public FileAccessPolicy(IEnumerable<string> roots, IEnumerable<string>? deniedDirectories = null)
     {
@@ -63,10 +65,24 @@ public sealed class FileAccessPolicy
             .SelectMany(directory => new[] { directory, ResolveLinks(directory) ?? directory })
             .Distinct(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal)
             .ToList();
+        // A permitted root can itself be an ancestor of a protected directory. Record its lexical
+        // child paths too, so asking to list that root cannot reveal protected names as a side channel.
+        _deniedTargets = _roots.Concat(_realRoots).SelectMany(root => _deniedDirectories.SelectMany(directory =>
+        {
+            if (IsUnder(directory, root)) return [directory];
+            if (IsUnder(root, directory))
+            {
+                var relative = Path.GetRelativePath(root, directory).Split(
+                    [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries);
+                return Enumerable.Range(0, relative.Length).Select(count => Path.Combine(root, Path.Combine(relative.Take(count + 1).ToArray())));
+            }
+            return Array.Empty<string>();
+        })).Distinct(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal).ToList();
         // Capture targets at policy creation, not after opening a requested object.
         // A subsequently retargeted root must not grant access to its new target.
         _canonicalRoots = _roots.Select(CanonicalDirectory).ToList();
         _canonicalDeniedDirectories = _deniedDirectories.Select(CanonicalDirectory).ToList();
+        _canonicalDeniedTargets = _deniedTargets.Select(CanonicalDirectory).ToList();
     }
 
     /// <summary>The configured roots, in the order given. The first one anchors relative paths.</summary>
@@ -100,6 +116,10 @@ public sealed class FileAccessPolicy
         if (!IsUnderAnyRoot(full))
         {
             return Outside(full);
+        }
+        if (_deniedTargets.Any(directory => IsUnder(full, directory)))
+        {
+            return new(FileAccessKind.DeniedFile, full, "这个位置是本程序自己的数据目录（里面有设置和密钥），不允许读取");
         }
         if (DeniedReason(full) is { } requestedDenied)
         {
@@ -152,7 +172,8 @@ public sealed class FileAccessPolicy
     {
         var actual = handle.IsInvalid || handle.IsClosed ? null : FinalPath(handle);
         if (actual is null || _canonicalRoots.Any(root => root is null)
-            || _canonicalDeniedDirectories.Any(directory => directory is null))
+            || _canonicalDeniedDirectories.Any(directory => directory is null)
+            || _canonicalDeniedTargets.Any(directory => directory is null))
         {
             return new(FileAccessKind.OutsideRoots, string.Empty, "无法确认打开文件或受保护目录的真实位置，按规则拒绝");
         }
@@ -169,6 +190,9 @@ public sealed class FileAccessPolicy
             if (IsUnder(actual, _canonicalDeniedDirectories[i]!) || IsUnder(actual, current))
                 return new(FileAccessKind.DeniedFile, actual, "这个位置是本程序自己的数据目录（里面有设置和密钥），不允许读取");
         }
+
+        if (_canonicalDeniedTargets.Any(directory => IsUnder(actual, directory!)))
+            return new(FileAccessKind.DeniedFile, actual, "这个位置是本程序自己的数据目录（里面有设置和密钥），不允许读取");
 
         return new(FileAccessKind.Ok, actual, string.Empty);
     }

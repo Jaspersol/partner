@@ -2,6 +2,8 @@ using Partner.Core.Contracts;
 using Partner.Core.Queue;
 using Partner.Api.Agents;
 using Partner.Api.Settings;
+using Partner.Api.Skills;
+using Partner.Api.Voice;
 using Partner.Core.Agent;
 using Partner.Core.Agent.Hooks;
 using Partner.Core.Agent.Llm;
@@ -106,11 +108,13 @@ public sealed class ConsumerHost : IAsyncDisposable, IAssistantStream
     /// a skill reaches the next turn without rebuilding the consumer (which would drop the model's warm state).
     /// </summary>
     private readonly InMemorySkillRegistry _skillRegistry = new();
+    private readonly EnginePackage _enginePackage;
 
-    private ConsumerHost(ApiContext context, string workspace)
+    private ConsumerHost(ApiContext context, string workspace, EnginePackage enginePackage)
     {
         _context = context;
         _workspace = workspace;
+        _enginePackage = enginePackage;
         _agents = new SubAgentHost(context, workspace, ResolveModel, _failures, _clock);
     }
 
@@ -218,12 +222,12 @@ public sealed class ConsumerHost : IAsyncDisposable, IAssistantStream
         return decision.ToString().ToLowerInvariant();
     }
 
-    public static ConsumerHost Create(ApiContext context, string workspace)
+    public static ConsumerHost Create(ApiContext context, string workspace, EnginePackage? enginePackage = null)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentException.ThrowIfNullOrWhiteSpace(workspace);
 
-        return new ConsumerHost(context, workspace);
+        return new ConsumerHost(context, workspace, enginePackage ?? new EnginePackage(EnginePackage.ResolveAppDir(), workspace));
     }
 
     /// <summary>
@@ -483,14 +487,22 @@ public sealed class ConsumerHost : IAsyncDisposable, IAssistantStream
         await RegisterMcpToolsAsync(mcpTools, settings.Mcp, ct).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
 
+        // These tools answer read-only software-configuration questions and are available independently of
+        // the user's separate general file-access whitelist and delegated work scenarios.
+        var informationTools = new InMemoryToolRegistry();
+        informationTools.Register(new LoadSkillTool(_skillRegistry));
+        PartnerConfigTool.Register(informationTools, _context, _enginePackage);
+
         var tokens = Tokens;
         var governance = new DesktopGovernance(_context, mainAgent: true);
         _governance = new DesktopGovernance(_context);
-        var hooks = TurnHooks(_workspace);
+        var hooks = TurnHooks();
 
         TurnSnapshot BuildSnapshot(RuntimeSettings current)
         {
             var tools = new InMemoryToolRegistry();
+            foreach (var spec in informationTools.Specs)
+                tools.Register(informationTools.Find(spec.Name)!);
             if (AgentRouting.MainOwnsFiles(current))
                 AgentRouting.RegisterFamily(AgentScenarios.FileRead, tools, _context, current, current.Model.SupportsImages, _workspace);
             if (AgentRouting.MainOwnsWeb(current))
@@ -582,7 +594,7 @@ public sealed class ConsumerHost : IAsyncDisposable, IAssistantStream
     /// always exists, and registering it only when non-empty would keep it empty.
     /// </para>
     /// </summary>
-    private HookRegistry TurnHooks(string workspace)
+    private HookRegistry TurnHooks()
     {
         var hooks = new HookRegistry();
 
@@ -607,7 +619,11 @@ public sealed class ConsumerHost : IAsyncDisposable, IAssistantStream
     public void ReloadSkills()
     {
         var disabled = _context.Settings.Load().Skills.Disabled.ToHashSet(StringComparer.Ordinal);
-        var loaded = new SkillLoader().Load(_workspace);
+        var loaded = PartnerSkills.Load(_workspace);
+        if (disabled.Contains(PartnerSkills.ConfigId))
+        {
+            loaded = loaded with { Skills = loaded.Skills.Where(skill => !PartnerSkills.IsBundled(skill)).ToArray() };
+        }
 
         // A skill the person switched off is not loaded at all, rather than loaded and filtered at use:
         // the point of switching one off is that it stops being part of the prompt, not that it becomes

@@ -66,6 +66,49 @@ public sealed class ConsumerEndpointTests : ApiFixture
     }
 
     [Fact]
+    public async Task A_model_can_load_configuration_guidance_and_read_masked_settings_with_default_permissions()
+    {
+        const string apiKey = "test-secret-for-model-configuration";
+        _context.Settings.Update(settings => settings with
+        {
+            Model = settings.Model with { BaseUrl = "http://localhost:11434/v1", Model = "test-model", ApiKey = apiKey },
+        });
+        var llm = new ScriptedLlmClient(
+        [
+            new LlmResponse(null, [new LlmToolCall("skill", "load_skill", """{"skill_id":"partner-config"}""")], "tool_calls"),
+            new LlmResponse(null,
+            [
+                new LlmToolCall("paths", "partner_config", """{"section":"paths"}"""),
+                new LlmToolCall("model", "partner_config", """{"section":"model"}"""),
+                new LlmToolCall("file", "partner_app_read", JsonSerializer.Serialize(new { path = _context.Settings.Path })),
+            ], "tool_calls"),
+            new LlmResponse("配置已查到。", [], "stop"),
+        ]);
+        await _consumer.ReconfigureAsync(config: null, reason: "configuration skill test", injected: llm);
+
+        (await _http.PostAsJsonAsync("/api/input", new { source = "text", payload = "用 partner-config 查一下我的模型配置" })).EnsureSuccessStatusCode();
+        await WaitForSessionAsync(session => session.GetProperty("items").EnumerateArray()
+            .Any(item => item.GetProperty("kind").GetString() == "Assistant" && item.GetProperty("body").GetString() == "配置已查到。"));
+
+        Assert.False(_context.Settings.Load().Files.Enabled);
+        Assert.Contains(llm.Requests[0].Messages, message => message.Role == "system" && message.Content!.Contains("partner-config"));
+        var messages = llm.Requests[2].Messages;
+        Assert.Contains(messages, message => message.Role == "tool" && message.Name == "load_skill" && message.Content!.Contains("runtime.json"));
+
+        var settingsResults = messages.Where(message => message.Role == "tool" && message.Name == "partner_config").ToArray();
+        Assert.Equal(2, settingsResults.Length);
+        using var paths = JsonDocument.Parse(settingsResults[0].Content!);
+        Assert.Equal(_context.Settings.Path, paths.RootElement.GetProperty("configFile").GetString());
+        using var model = JsonDocument.Parse(settingsResults[1].Content!);
+        Assert.True(model.RootElement.GetProperty("saved").GetProperty("apiKeySet").GetBoolean());
+        Assert.Equal("test-model", model.RootElement.GetProperty("saved").GetProperty("model").GetString());
+        Assert.Equal(JsonValueKind.Object, model.RootElement.GetProperty("environmentKeysSet").ValueKind);
+        Assert.Contains(messages, message => message.Role == "tool" && message.Name == "partner_app_read"
+            && (message.Content!.Contains("outside_roots") || message.Content!.Contains("denied_file")));
+        Assert.DoesNotContain(messages, message => message.Content?.Contains(apiKey, StringComparison.Ordinal) == true);
+    }
+
+    [Fact]
     public async Task The_session_shows_the_reply_while_it_is_being_written()
     {
         var llm = new GatedStreamingLlm("正在", "回复");
