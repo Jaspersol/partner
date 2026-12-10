@@ -375,9 +375,7 @@ input.g-switch {
   border: 1px solid var(--line-strong);
   background: var(--surface-2);
   cursor: pointer;
-  transition:
-    background-color var(--motion-fast) var(--ease),
-    border-color var(--motion-fast) var(--ease);
+  transition: none;
 }
 
 input.g-switch::after {
@@ -390,9 +388,7 @@ input.g-switch::after {
   border-radius: 50%;
   background: var(--text-3);
   transform: translateY(-50%);
-  transition:
-    transform var(--motion-fast) var(--ease),
-    background-color var(--motion-fast) var(--ease);
+  transition: none;
 }
 
 input.g-switch:checked {
