@@ -95,7 +95,7 @@ echo "== build =="
 "$DOTNET" build Partner.sln -c "$configuration" -v q --nologo
 
 echo "== .NET tests =="
-"$DOTNET" test Partner.sln -c "$configuration" --no-build --nologo -v q
+"$DOTNET" test Partner.sln -c "$configuration" --no-build --nologo -v q --logger "console;verbosity=normal"
 
 echo "== smoke + capability gate =="
 # PARTNER_DESKTOP_LIVE=1 runs the two desktop checks that take the reader's focus (minimize a real window,
