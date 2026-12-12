@@ -197,12 +197,13 @@ public sealed class LocalEngineHostTests
         {
             await using var host = new LocalEngineHost();
             var escapedPath = output.Replace("'", "''", StringComparison.Ordinal);
+            var powershell = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
             var state = await host.ReconfigureAsync(new LocalSettings
             {
                 Tts = new LocalEngineSettings
                 {
                     Enabled = true,
-                    Command = "powershell",
+                    Command = powershell,
                     Arguments = ["-NoProfile", "-Command", $"[System.IO.File]::WriteAllText('{escapedPath}', '{{port}}'); Start-Sleep -Seconds 60"],
                     Port = gate.Port,
                     ReadyTimeoutSeconds = 10,
@@ -210,10 +211,13 @@ public sealed class LocalEngineHostTests
             });
 
             Assert.True(state.Tts.Running, state.Tts.Reason);
+            // The bound is generous on purpose: a cold hosted runner can take tens of seconds to launch the
+            // first PowerShell (Defender's first-run scan) while several engine tests spawn processes in
+            // parallel. What is verified here is placeholder expansion, not process launch speed.
             var watch = Stopwatch.StartNew();
-            while ((!File.Exists(output) || new FileInfo(output).Length == 0) && watch.Elapsed < TimeSpan.FromSeconds(20))
+            while ((!File.Exists(output) || new FileInfo(output).Length == 0) && watch.Elapsed < TimeSpan.FromSeconds(60))
                 await Task.Delay(50);
-            Assert.True(File.Exists(output), "The engine did not write its received port within 20 seconds.");
+            Assert.True(File.Exists(output), "The engine did not write its received port within 60 seconds.");
             Assert.Equal(gate.Port.ToString(), await File.ReadAllTextAsync(output));
         }
         finally
