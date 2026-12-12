@@ -35,16 +35,12 @@
 
 <table>
 <tr>
-<td align="center" width="50%"><img src="doc/images/main-zh.png" alt="主介面：工作階段、工具呼叫卡片和輸入框" width="400"><br>主介面</td>
-<td align="center" width="50%"><img src="doc/images/approval-zh.png" alt="桌面操控執行前的批准提示" width="400"><br>操作前批准</td>
+<td align="center" width="50%"><img src="doc/images/main.png" alt="Main window: session, tool call cards, and input box" width="400"><br>Main Window</td>
+<td align="center" width="50%"><img src="doc/images/approval.png" alt="Approval prompt before a desktop action" width="400"><br>Approval Before Acting</td>
 </tr>
 <tr>
-<td align="center"><img src="doc/images/memory-zh.png" alt="記憶頁：分層、置頂和刪除" width="400"><br>記憶</td>
-<td align="center"><img src="doc/images/schedules-zh.png" alt="定時任務清單" width="400"><br>定時任務</td>
-</tr>
-<tr>
-<td align="center"><img src="doc/images/model-zh.png" alt="設定：對話模型" width="400"><br>模型設定</td>
-<td align="center"><img src="doc/images/engines-zh.png" alt="設定：本機語音引擎下載" width="400"><br>本機引擎</td>
+<td align="center"><img src="doc/images/memory.png" alt="Memory page: tiers, pinning, and deletion" width="400"><br>Memory</td>
+<td align="center"><img src="doc/images/settings.png" alt="Settings: chat model" width="400"><br>Model Settings</td>
 </tr>
 </table>
 

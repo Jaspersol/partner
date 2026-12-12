@@ -35,16 +35,12 @@ Many agent tools ask you to manage conversations, choose a model for each chat, 
 
 <table>
 <tr>
-<td align="center" width="50%"><img src="doc/images/main-en.png" alt="Main window: session, tool call cards, and input box" width="400"><br>Main Window</td>
-<td align="center" width="50%"><img src="doc/images/approval-en.png" alt="Approval prompt before a desktop action" width="400"><br>Approval Before Acting</td>
+<td align="center" width="50%"><img src="doc/images/main.png" alt="Main window: session, tool call cards, and input box" width="400"><br>Main Window</td>
+<td align="center" width="50%"><img src="doc/images/approval.png" alt="Approval prompt before a desktop action" width="400"><br>Approval Before Acting</td>
 </tr>
 <tr>
-<td align="center"><img src="doc/images/memory-en.png" alt="Memory page: tiers, pinning, and deletion" width="400"><br>Memory</td>
-<td align="center"><img src="doc/images/schedules-en.png" alt="Scheduled task list" width="400"><br>Schedules</td>
-</tr>
-<tr>
-<td align="center"><img src="doc/images/model-en.png" alt="Settings: chat model" width="400"><br>Model Settings</td>
-<td align="center"><img src="doc/images/engines-en.png" alt="Settings: local voice engine downloads" width="400"><br>Local Engines</td>
+<td align="center"><img src="doc/images/memory.png" alt="Memory page: tiers, pinning, and deletion" width="400"><br>Memory</td>
+<td align="center"><img src="doc/images/settings.png" alt="Settings: chat model" width="400"><br>Model Settings</td>
 </tr>
 </table>
 
