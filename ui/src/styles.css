@@ -674,6 +674,33 @@ h3 {
   padding-block-start: calc(var(--topbar-h) + var(--space-6));
 }
 
+.empty.g-connect.is-connecting {
+  background: none;
+}
+
+.g-connect.is-connecting > p:first-child {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+}
+
+.g-connection-spinner {
+  flex: none;
+  inline-size: 0.875rem;
+  block-size: 0.875rem;
+  border: 2px solid currentColor;
+  border-inline-end-color: transparent;
+  border-radius: 50%;
+  animation: g-connection-spin 0.8s linear infinite;
+}
+
+@keyframes g-connection-spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
 /* "Not known yet" — a different answer from "nothing here", and the difference matters: a view that has not read
    anything yet renders with empty data, and if both states share a message the first thing the reader sees is a
    confident wrong answer. Only the *first* load shows this one; the session view re-reads itself every 400ms

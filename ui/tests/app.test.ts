@@ -272,6 +272,34 @@ describe('app shell', () => {
     expect(globalThis.fetch).not.toHaveBeenCalled()
   })
 
+  it('shows a transparent connection state with an animated indicator while the API is starting', async () => {
+    let finishHealth!: (response: Response) => void
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const path = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      if (path.includes('/api/health')) {
+        return await new Promise<Response>((resolve) => {
+          finishHealth = resolve
+        })
+      }
+
+      return new Response(JSON.stringify(respond(path)), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }) as unknown as typeof fetch
+
+    const wrapper = mount(App)
+    await flushPromises()
+
+    const state = wrapper.get('[data-test=connection-error]')
+    expect(state.classes()).toContain('is-connecting')
+    expect(state.find('.g-connection-spinner').exists()).toBe(true)
+
+    finishHealth(new Response('{}', { status: 200 }))
+    await flushPromises()
+    expect(wrapper.find('[data-test=connection-error]').exists()).toBe(false)
+  })
+
   it('switches views with the number row, but never while the reader is typing', async () => {
     // The rule that matters is what the digits must NOT steal: they are the characters a person types into
     // the composer, and a shortcut that swallows half of a message is worse than no shortcut at all.

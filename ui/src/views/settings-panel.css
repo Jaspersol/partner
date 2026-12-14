@@ -2,7 +2,9 @@
   flex: 1;
   min-block-size: 0;
   container-type: size;
+  overflow-x: hidden;
 }
+
 .settings-body {
   container-type: inline-size;
   container-name: settings-content;
@@ -10,6 +12,10 @@
   margin: 0;
   padding: 0;
   border: 0;
+}
+
+.embedded {
+  min-inline-size: 0;
 }
 
 .settings.is-single {
@@ -29,7 +35,9 @@
 }
 
 .embedded :deep(.scroll) {
-  overflow: visible;
+  overflow-x: clip;
+  overflow-y: visible;
+  min-inline-size: 0;
 }
 
 .embedded :deep(.g-page) {
