@@ -581,8 +581,16 @@ onUnmounted(() => {
           />
         </template>
 
-        <div v-else class="error empty g-connect" data-test="connection-error">
-          <p>{{ connectionError }}</p>
+        <div
+          v-else
+          class="error empty g-connect"
+          :class="{ 'is-connecting': connecting }"
+          data-test="connection-error"
+        >
+          <p>
+            <span v-if="connecting" class="g-connection-spinner" aria-hidden="true" />
+            {{ connectionError }}
+          </p>
           <template v-if="sidecarDiagnostic?.failures">
             <p>{{ sidecarDiagnostic.error }}</p>
             <p>{{ t('app.sidecarFailures') }}: {{ sidecarDiagnostic.failures }} · {{ t('app.sidecarExitCode') }}: {{ sidecarDiagnostic.exitCode ?? '—' }}</p>
