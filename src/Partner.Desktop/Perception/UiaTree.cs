@@ -42,6 +42,8 @@ public sealed record UiElement(
     bool Ambiguous = false)
 {
     public ShortcutHints? Shortcuts { get; init; }
+    public string? Text { get; init; }
+    internal string? DomRole { get; init; }
 
     /// <summary>Where a click on this element should land.</summary>
     public (int X, int Y) Centre => (Rect.X + Rect.Width / 2, Rect.Y + Rect.Height / 2);
@@ -58,6 +60,7 @@ public sealed record UiElement(
 /// <param name="Detail">Human-readable outcome, including the failure kind.</param>
 public sealed record UiaInvocation(bool Ok, string Method, string Detail)
 {
+    internal bool StateChanged { get; init; }
     public DeliveryEvidence Evidence { get; init; } = Ok ? DeliveryEvidence.Posted : DeliveryEvidence.Unknown;
 }
 

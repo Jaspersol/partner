@@ -37,6 +37,7 @@ public sealed record CdpElementRecord(
     bool Offscreen = false,
     bool Secret = false)
 {
+    public string? Text { get; init; }
     public string? AriaKeyShortcuts { get; init; }
 }
 
@@ -71,39 +72,56 @@ public sealed class CdpDomSource
             '[contenteditable="true"]', '[role]', '[tabindex]:not([tabindex="-1"])'
           ].join(',');
 
-          // The places controls can live: the document, every open shadow root in it, and every same-origin
-          // frame, each with the offset that turns its own coordinates into the top viewport's. A cross-origin
-          // frame refuses to be read from here and is skipped, which is all a script can honestly do about it.
+          // Cache candidate lists per root. Geometry, live values and visibility are sampled on every read.
+          // Observe each root separately because mutations do not cross frame or shadow boundaries.
+          state.epoch ??= 0;
+          state.roots ??= new Map();
+          state.waiters ??= new Set();
           const contexts = [];
+          const active = new Set();
           let truncated = false;
           const visit = (root, win, ox, oy, depth) => {
             if (depth > 5 || contexts.length >= 60) { truncated = true; return; }
-            contexts.push({ root, win, ox, oy });
-            let all;
-            try { all = root.querySelectorAll('*'); } catch (e) { truncated = true; return; }
-            for (const el of all) {
-              if (el.shadowRoot) visit(el.shadowRoot, win, ox, oy, depth + 1);
-              if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') {
-                let doc = null;
-                try { doc = el.contentDocument; } catch (e) { doc = null; }
-                if (doc && doc.documentElement) {
-                  const r = el.getBoundingClientRect();
-                  const cs = win.getComputedStyle(el);
-                  visit(
-                    doc, el.contentWindow,
-                    ox + r.left + (parseFloat(cs.borderLeftWidth) || 0),
-                    oy + r.top + (parseFloat(cs.borderTopWidth) || 0),
-                    depth + 1);
+            active.add(root);
+            let cache = state.roots.get(root);
+            if (!cache) {
+              cache = { dirty: true };
+              cache.observer = new MutationObserver(records => {
+                for (const record of records) {
+                  if (record.attributeName === attr) continue;
+                  if (record.type === 'childList' || ['href','type','contenteditable','role','tabindex'].includes(record.attributeName))
+                    cache.dirty = true;
+                  state.epoch++;
                 }
+                for (const wake of state.waiters) wake();
+              });
+              cache.observer.observe(root, { subtree: true, childList: true, attributes: true, characterData: true });
+              state.roots.set(root, cache);
+            }
+            // attachShadow on an existing host emits no mutation. Periodically rediscover such hosts.
+            if (cache.dirty || performance.now() - cache.at > 1000) {
+              cache.list = root.querySelectorAll(selector);
+              cache.hosts = Array.from(root.querySelectorAll('*')).filter(el =>
+                el.shadowRoot || el.tagName === 'IFRAME' || el.tagName === 'FRAME');
+              cache.dirty = false;
+              cache.at = performance.now();
+            }
+            contexts.push({ list: cache.list, win, ox, oy });
+            for (const el of cache.hosts) {
+              if (el.shadowRoot) visit(el.shadowRoot, win, ox, oy, depth + 1);
+              if (el.tagName !== 'IFRAME' && el.tagName !== 'FRAME') continue;
+              const doc = el.contentDocument;
+              if (doc?.documentElement) {
+                const r = el.getBoundingClientRect();
+                visit(doc, el.contentWindow, ox + r.left + el.clientLeft, oy + r.top + el.clientTop, depth + 1);
               }
             }
           };
           visit(document, window, 0, 0, 0);
-
-          // Only controls still included in the observation keep their stamp. A new document or replacement
-          // node receives a different marker even when it has the same role and name.
-          for (const c of contexts) {
-            try { for (const old of c.root.querySelectorAll('[' + attr + ']')) old.removeAttribute(attr); } catch (e) {}
+          for (const [root, cache] of state.roots) {
+            if (active.has(root)) continue;
+            cache.observer.disconnect();
+            state.roots.delete(root);
           }
 
           const roleOf = (el) => {
@@ -131,19 +149,21 @@ public sealed class CdpDomSource
             if (role === 'generic') return false;
             const style = win.getComputedStyle(el);
             if (style.visibility === 'hidden' || style.display === 'none') return false;
-            if (el.disabled || el.getAttribute('aria-disabled') === 'true') return false;
+            if (el.matches(':disabled') || el.disabled || el.getAttribute('aria-disabled') === 'true') return false;
             return true;
           };
 
           // A password input's value is never a name. Using it as a fallback put the plaintext into the
           // observation under a field that had no label, which is the one place it must not appear.
           const nameOf = (el, secret) => (
-            el.getAttribute('aria-label')
+            (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean).map(id =>
+              el.getRootNode().getElementById(id)?.textContent || '').join(' ').trim()
+            || el.getAttribute('aria-label')
             || el.getAttribute('title')
             || el.getAttribute('placeholder')
             || (el.labels && el.labels[0] ? el.labels[0].innerText : '')
-            || (el.innerText || '').trim()
-            || (secret ? '' : (el.value || '').trim())
+            || (el.isContentEditable ? '' : (el.innerText || '').trim())
+            || (secret || roleOf(el) === 'textbox' ? '' : (el.value || '').trim())
             || ''
           ).replace(/\s+/g, ' ').slice(0, 120);
 
@@ -156,12 +176,13 @@ public sealed class CdpDomSource
               token === 'current-password' || token === 'new-password' || token.includes('password'));
           };
 
+          state.describe = el => ({ name: nameOf(el, isSecret(el)), role: roleOf(el),
+            enabled: el.matches(selector) && worth(el, el.ownerDocument.defaultView) });
           const found = [];
           const seen = new Set();
+          const live = new Map();
           for (const c of contexts) {
-            let list;
-            try { list = c.root.querySelectorAll(selector); } catch (e) { truncated = true; continue; }
-            for (const el of list) {
+            for (const el of c.list) {
               if (seen.has(el)) continue;
               if (!worth(el, c.win)) continue;
               const rect = el.getBoundingClientRect();
@@ -173,7 +194,8 @@ public sealed class CdpDomSource
                 marker = state.id + '-' + state.next++;
                 state.markers.set(el, marker);
               }
-              el.setAttribute(attr, marker);
+              if (el.getAttribute(attr) !== marker) el.setAttribute(attr, marker);
+              live.set(marker, el);
               seen.add(el);
 
               const left = c.ox + rect.left;
@@ -183,8 +205,9 @@ public sealed class CdpDomSource
                 marker,
                 name: nameOf(el, secret),
                 role: roleOf(el),
-                x: left + window.scrollX,
-                y: top + window.scrollY,
+                text: secret ? null : (el.innerText || '').trim().replace(/\s+/g, ' ').slice(0, 200),
+                x: left,
+                y: top,
                 width: rect.width,
                 height: rect.height,
                 value: !secret && typeof el.value === 'string' ? el.value.slice(0, 200) : null,
@@ -196,61 +219,116 @@ public sealed class CdpDomSource
             }
           }
 
+          // A text-only wait can refer to a heading or status message. Keep static text out of the
+          // actionable snapshot and return only whether the requested visible text is present.
+          const wait = %TEXT_WAIT%;
+          const hasText = () => {
+            const normalize = value => value.trim().replace(/\s+/g, ' ').toLowerCase();
+            const term = normalize(wait.text);
+            for (const root of active) {
+              const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+              for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+                const el = node.parentElement;
+                if (!el || !node.data.trim() || el.closest('script,style,textarea,select')) continue;
+                const text = normalize(node.data);
+                if (wait.exact ? text !== term : !text.includes(term)) continue;
+                if (!el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) continue;
+                const range = node.ownerDocument.createRange();
+                range.selectNodeContents(node);
+                if (range.getClientRects().length) return true;
+              }
+            }
+            return false;
+          };
+          state.live = live;
+          // Each unchanged entry is just its index in the exact previous snapshot. The new array order
+          // captures inserts, removals and moves without requiring a second reconciliation pass.
+          const base = %BASE%;
+          const previous = base && base === state.token ? state.records : null;
+          const records = new Map();
+          let reused = previous?.size === found.length;
+          const elements = found.map((record, index) => {
+            const signature = JSON.stringify(record);
+            const old = previous?.get(record.marker);
+            records.set(record.marker, { index, signature });
+            if (old?.signature === signature) {
+              if (old.index !== index) reused = false;
+              return old.index;
+            }
+            reused = false;
+            return record;
+          });
+          if (!reused) {
+            state.records = records;
+            state.token = %TOKEN%;
+          }
           return {
-            devicePixelRatio: window.devicePixelRatio || 1,
-            title: document.title || '',
-            url: location.href,
-            documentId: state.id,
-            truncated,
-            elements: found
+            innerWidth, innerHeight, devicePixelRatio: window.devicePixelRatio || 1,
+            title: document.title || '', url: location.href, documentId: state.id, truncated,
+            textFound: wait !== null && hasText(),
+            epoch: state.epoch, token: state.token, reused, elements: reused ? [] : elements
           };
         })()
         """;
 
-    // Use the same bounded roots as the observation. Verify object identity as well as the stamp because
-    // DOM cloning can copy attributes onto a different control.
+    // Clones can copy the attribute. Resolve the original object and verify its frame is still attached.
     private const string FindMarkedElement = """
         const state = window[Symbol.for('partner.cdp.elements')];
-        const selector = '[data-partner-cdp="' + marker + '"]';
-        let visited = 0;
-        const find = (root, depth) => {
-          if (depth > 5 || visited >= 60 || !state) return null;
-          visited++;
-          for (const hit of root.querySelectorAll(selector)) {
-            if (state.markers.get(hit) === marker) return hit;
+        const find = () => {
+          const el = state?.live?.get(marker);
+          if (!el?.isConnected || el.getAttribute('data-partner-cdp') !== marker || state.markers.get(el) !== marker) return null;
+          let doc = el.ownerDocument;
+          while (doc !== document) {
+            const frame = doc.defaultView?.frameElement;
+            if (!frame?.isConnected || frame.contentDocument !== doc) return null;
+            doc = frame.ownerDocument;
           }
-          for (const el of root.querySelectorAll('*')) {
-            if (el.shadowRoot) {
-              const hit = find(el.shadowRoot, depth + 1);
-              if (hit) return hit;
-            }
-            if ((el.tagName === 'IFRAME' || el.tagName === 'FRAME') && el.contentDocument?.documentElement) {
-              const hit = find(el.contentDocument, depth + 1);
-              if (hit) return hit;
-            }
-          }
-          return null;
+          return el;
         };
         """;
 
     /// <summary>Clicks or focuses the exact element stamped by the observation.</summary>
     internal const string ActScript = """
-        (() => {
+        (async () => {
           const marker = '%MARKER%';
         """ + "\n" + FindMarkedElement + "\n" + """
-          const el = find(document, 0);
+          const el = find();
           if (!el) return { ok: false, detail: '这个元素已经不在页面上了（重新 desktop_observe）' };
-          if (el.disabled || el.getAttribute('aria-disabled') === 'true') {
-            return { ok: false, detail: '该元素当前不可用（disabled）' };
+          const request = %REQUEST%;
+          const valid = () => {
+            if (find() !== el || !el.getClientRects().length) return false;
+            const info = state.describe(el);
+            if (!info.enabled || !request.role) return info.enabled;
+            if (info.role !== request.role || info.name !== request.name) return false;
+            return request.text == null || info.role === 'textbox'
+              || (el.innerText || '').trim().replace(/\s+/g, ' ').slice(0, 200) === request.text;
+          };
+          if (!valid()) return { ok: false, detail: '页面控件已变化或不可用' };
+          el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+          if (request.scrollOnly) return { ok: true, detail: '已滚动到页面控件' };
+          const editable = () => el.isContentEditable || (!el.readOnly && (el.matches('textarea')
+            || (el.matches('input') && ['text','search','password','tel','url','email','number'].includes(el.type))));
+          if (request.watchValue && !editable())
+            return { ok: false, detail: '目标不可编辑' };
+          if (typeof el.focus === 'function') el.focus({ preventScroll: true });
+          await Promise.resolve();
+          if (!valid()) return { ok: false, detail: '聚焦后目标已变化' };
+          if (request.focusOnly) {
+            if (!el.matches(':focus') || (request.watchValue && !editable())) return { ok: false, detail: '页面控件未获得焦点' };
+            if (request.watchValue) {
+              const value = () => el.isContentEditable ? el.innerText : el.value;
+              const before = value();
+              const check = () => find() === el && typeof before === 'string' && before !== value();
+              state.checkInput = check;
+              setTimeout(() => { if (state.checkInput === check) delete state.checkInput; }, 5000);
+            }
+            return { ok: true, detail: '页面控件已获得焦点' };
           }
-          el.scrollIntoView({ block: 'center', inline: 'center' });
-          if (typeof el.focus === 'function') el.focus();
-          if (%FOCUS_ONLY%) {
-            return el.matches(':focus') ? { ok: true, detail: '页面控件已获得焦点' }
-              : { ok: false, detail: '页面控件未获得焦点' };
-          }
+          const read = () => JSON.stringify([el.checked, el.selectedIndex, el.open,
+            ...['aria-checked','aria-pressed','aria-expanded','aria-selected'].map(key => el.getAttribute(key))]);
+          const before = read();
           el.click();
-          return { ok: true, detail: '已通过页面 DOM 直接点击（不需要坐标，也不需要控件在前台）' };
+          return { ok: true, changed: el.isConnected && read() !== before, detail: '已通过页面 DOM 直接点击' };
         })()
         """;
 
@@ -262,12 +340,10 @@ public sealed class CdpDomSource
           const marker = request.marker;
         """ + "\n" + FindMarkedElement + "\n" + """
           if (!state || state.id !== request.documentId) return { status: 'stale' };
-          const el = find(document, 0);
+          const el = find();
           if (!el) return { status: 'stale' };
           if (el.ownerDocument !== document) return { status: 'unavailable' };
-          const name = (el.getAttribute('aria-label') || el.getAttribute('title') || el.getAttribute('placeholder')
-              || el.labels?.[0]?.innerText || (el.innerText || '').trim() || (el.value || '').trim() || '')
-              .replace(/\s+/g, ' ').slice(0, 120);
+          const name = state.describe(el).name;
           if (name !== request.name || el.matches('input[type="password"]')) return { status: 'stale' };
           if (el.getAttribute('aria-keyshortcuts')?.trim() !== request.binding) return { status: 'binding-changed' };
           if (el.disabled || !el.getClientRects().length || getComputedStyle(el).visibility !== 'visible'
@@ -424,7 +500,12 @@ public sealed class CdpDomSource
                 record.Marker.Contains('-') ? record.Marker : null),
             Value: record.Secret ? null : record.Value,
             IsOffscreen: record.Offscreen,
-            Secret: record.Secret) { Shortcuts = ShortcutHints.Create(aria: record.AriaKeyShortcuts) };
+            Secret: record.Secret)
+        {
+            Shortcuts = ShortcutHints.Create(aria: record.AriaKeyShortcuts),
+            Text = record.Secret ? null : record.Text,
+            DomRole = record.Role,
+        };
     }
 
     /// <summary>What one page reported: its geometry context and its elements.</summary>
@@ -432,6 +513,12 @@ public sealed class CdpDomSource
     {
         internal string? DocumentId { get; init; }
         internal bool Truncated { get; init; }
+        internal double InnerWidth { get; init; }
+        internal double InnerHeight { get; init; }
+        internal long Epoch { get; init; }
+        internal string? Token { get; init; }
+        internal bool Reused { get; init; }
+        internal bool TextFound { get; init; }
     }
 
     /// <summary>
@@ -440,6 +527,8 @@ public sealed class CdpDomSource
     /// </summary>
     public Task<string?> EvaluateAsync(int port, string expression, string? windowTitle = null, CancellationToken ct = default) =>
         SendAsync(port, windowTitle, $"({expression})", ct);
+
+    private readonly ConcurrentDictionary<int, CdpDomSnapshot> _snapshots = new();
 
     /// <summary>Live sockets, one per (port, page) pair. A port serves several tabs, and each target has its own
     /// <c>webSocketDebuggerUrl</c>; keying on the page keeps two windows of one browser on their own tabs.</summary>
@@ -500,6 +589,7 @@ public sealed class CdpDomSource
     /// <summary>A page that stopped answering may have been closed or replaced; ask the browser again next time.</summary>
     private void ForgetPages(int port)
     {
+        _snapshots.TryRemove(port, out _);
         foreach (var key in _pageCache.Keys.Where(key => key.Port == port).ToList())
         {
             _pageCache.TryRemove(key, out _);
@@ -511,10 +601,14 @@ public sealed class CdpDomSource
     /// that did not answer. Never throws; a browser that is not there is a window the other paths are for.
     /// </summary>
     public async Task<CdpDomSnapshot?> ReadAsync(int port, string? windowTitle = null, CancellationToken ct = default,
-        bool includeShortcuts = false)
+        bool includeShortcuts = false, string? waitText = null, bool exact = false)
     {
+        _snapshots.TryGetValue(port, out var previous);
         var script = ReadScript.Replace("%DOCUMENT_ID%", JsonSerializer.Serialize(Guid.NewGuid().ToString("N")), StringComparison.Ordinal)
-            .Replace("%SHORTCUTS%", includeShortcuts ? "true" : "false", StringComparison.Ordinal);
+            .Replace("%BASE%", JsonSerializer.Serialize(previous?.Token), StringComparison.Ordinal)
+            .Replace("%TOKEN%", JsonSerializer.Serialize(Guid.NewGuid().ToString("N")), StringComparison.Ordinal)
+            .Replace("%SHORTCUTS%", includeShortcuts ? "true" : "false", StringComparison.Ordinal)
+            .Replace("%TEXT_WAIT%", waitText is null ? "null" : JsonSerializer.Serialize(new { text = waitText, exact }), StringComparison.Ordinal);
         var result = await SendAsync(port, windowTitle, script, ct).ConfigureAwait(false);
         if (result is null)
         {
@@ -526,9 +620,18 @@ public sealed class CdpDomSource
             using var document = JsonDocument.Parse(result);
             var root = document.RootElement;
 
+            var epoch = root.TryGetProperty("epoch", out var version) ? version.GetInt64() : 0;
+            var reused = previous is not null && root.TryGetProperty("reused", out var same) && same.GetBoolean();
             var elements = new List<CdpElementRecord>();
             foreach (var item in root.GetProperty("elements").EnumerateArray())
             {
+                if (item.ValueKind == JsonValueKind.Number)
+                {
+                    if (previous is null || !item.TryGetInt32(out var index) || (uint)index >= previous.Elements.Count)
+                        return null;
+                    elements.Add(previous.Elements[index]);
+                    continue;
+                }
                 elements.Add(new CdpElementRecord(
                     item.GetProperty("marker").GetString() ?? string.Empty,
                     item.GetProperty("name").GetString() ?? string.Empty,
@@ -543,24 +646,52 @@ public sealed class CdpDomSource
                     item.TryGetProperty("offscreen", out var offscreen) && offscreen.GetBoolean(),
                     item.TryGetProperty("secret", out var secret) && secret.GetBoolean())
                 {
+                    Text = item.TryGetProperty("text", out var text) ? text.GetString() : null,
                     AriaKeyShortcuts = item.TryGetProperty("shortcuts", out var keys) ? keys.GetString() : null,
                 });
             }
 
-            return new CdpDomSnapshot(
+            var snapshot = new CdpDomSnapshot(
                 root.TryGetProperty("devicePixelRatio", out var ratio) ? ratio.GetDouble() : 1,
                 root.TryGetProperty("title", out var title) ? title.GetString() ?? string.Empty : string.Empty,
                 root.TryGetProperty("url", out var url) ? url.GetString() ?? string.Empty : string.Empty,
-                elements)
+                reused ? previous!.Elements : elements)
             {
+                Reused = reused,
+                TextFound = root.TryGetProperty("textFound", out var textFound) && textFound.GetBoolean(),
+                InnerWidth = root.TryGetProperty("innerWidth", out var width) ? width.GetDouble() : 0,
+                InnerHeight = root.TryGetProperty("innerHeight", out var height) ? height.GetDouble() : 0,
+                Token = root.TryGetProperty("token", out var token) ? token.GetString() : null,
+                Epoch = epoch,
                 DocumentId = root.TryGetProperty("documentId", out var id) ? id.GetString() : null,
                 Truncated = root.TryGetProperty("truncated", out var truncated) && truncated.GetBoolean(),
             };
+            if (snapshot.Token is not null) _snapshots[port] = snapshot;
+            return snapshot;
         }
-        catch (JsonException)
+        catch (Exception error) when (error is JsonException or InvalidOperationException or KeyNotFoundException or FormatException)
         {
             return null;
         }
+    }
+
+    internal async Task WaitForChangeAsync(int port, string title, string documentId, long epoch, int timeoutMs, CancellationToken ct)
+    {
+        var script = $$"""
+            new Promise(resolve => {
+              const state = window[Symbol.for('partner.cdp.elements')];
+              if (!state?.waiters || state.id !== {{JsonSerializer.Serialize(documentId)}} || state.epoch !== {{epoch}})
+                return resolve(true);
+              const wake = () => {
+                clearTimeout(timer);
+                state.waiters.delete(wake);
+                resolve(true);
+              };
+              const timer = setTimeout(wake, {{timeoutMs}});
+              state.waiters.add(wake);
+            })
+            """;
+        await SendAsync(port, title, script, ct).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -568,7 +699,7 @@ public sealed class CdpDomSource
     /// element, reported rather than turned into a click at the coordinates it used to occupy.
     /// </summary>
     public async Task<UiaInvocation?> ActAsync(int port, string marker, string? windowTitle = null, CancellationToken ct = default,
-        bool focusOnly = false)
+        bool focusOnly = false, UiElement? expected = null, bool scrollOnly = false)
     {
         if (marker.Length > 55 || marker.Any(c => !char.IsAsciiLetterOrDigit(c) && c != '-'))
         {
@@ -584,8 +715,7 @@ public sealed class CdpDomSource
         string? result;
         try
         {
-            var expression = ActScript.Replace("%MARKER%", marker, StringComparison.Ordinal)
-                .Replace("%FOCUS_ONLY%", focusOnly ? "true" : "false", StringComparison.Ordinal);
+            var expression = ElementExpression(marker, expected, focusOnly, scrollOnly, watchValue: false);
             result = await connection.EvaluateAsync(expression, timeout.Token, () => DesktopMutationLock.ThrowIfCancelledOrUnauthorized(ct))
                 .ConfigureAwait(false);
         }
@@ -604,13 +734,53 @@ public sealed class CdpDomSource
                 ? value.GetString() ?? string.Empty
                 : string.Empty;
 
-            return new UiaInvocation(ok, ok ? focusOnly ? "cdp.focus" : "cdp.click" : "cdp.stale", detail)
-                { Evidence = ok ? DeliveryEvidence.Posted : DeliveryEvidence.NotDelivered };
+            var method = scrollOnly ? "cdp.scroll" : focusOnly ? "cdp.focus" : "cdp.click";
+            return new UiaInvocation(ok, ok ? method : "cdp.stale", detail)
+            {
+                Evidence = ok ? DeliveryEvidence.Posted : DeliveryEvidence.NotDelivered,
+                StateChanged = document.RootElement.TryGetProperty("changed", out var changed) && changed.GetBoolean(),
+            };
         }
-        catch (JsonException)
+        catch (Exception error) when (error is JsonException or KeyNotFoundException or InvalidOperationException)
         {
             return new UiaInvocation(false, "cdp.click", "页面返回了无法解析的控件调用结果");
         }
+    }
+
+    private static string ElementExpression(string marker, UiElement? expected, bool focusOnly, bool scrollOnly, bool watchValue) =>
+        ActScript.Replace("%MARKER%", marker, StringComparison.Ordinal)
+            .Replace("%REQUEST%", JsonSerializer.Serialize(new
+            {
+                focusOnly, scrollOnly, watchValue, name = expected?.Name, role = expected?.DomRole, text = expected?.Text,
+            }), StringComparison.Ordinal);
+
+    private const string InputChangedScript = """
+        (() => {
+          const state = window[Symbol.for('partner.cdp.elements')];
+          const check = state?.checkInput;
+          if (!check) return false;
+          delete state.checkInput;
+          return check();
+        })()
+        """;
+
+    internal Task<UiaInvocation?> InputOnElementAsync(int port, string title, UiElement target, ActionKind kind,
+        ActionParams parameters, CancellationToken ct)
+    {
+        var prefix = target.WindowId + "#cdp:";
+        var marker = target.ElementId.StartsWith(prefix, StringComparison.Ordinal) ? target.ElementId[prefix.Length..] : string.Empty;
+        if (marker.Length is 0 or > 55 || marker.Any(c => !char.IsAsciiLetterOrDigit(c) && c != '-'))
+            return Task.FromResult<UiaInvocation?>(new UiaInvocation(false, "cdp.stale", "页面控件标记无效")
+                { Evidence = DeliveryEvidence.NotDelivered });
+        var typing = kind == ActionKind.TypeText;
+        var commands = typing ? CdpInput.TextCommands(parameters.Text ?? string.Empty)
+            : CdpInput.KeyCommands(parameters.VirtualKey, parameters.Modifiers);
+        if (commands is null)
+            return Task.FromResult<UiaInvocation?>(new UiaInvocation(false, "cdp.key", "页面调试协议不支持该按键")
+                { Evidence = DeliveryEvidence.NotDelivered });
+        var focus = ElementExpression(marker, target, focusOnly: true, scrollOnly: false, watchValue: typing);
+        return SendInputAsync(port, title, commands, typing ? "cdp.type" : "cdp.key",
+            typing ? $"已输入 {parameters.Text?.Length} 个字符{Quiet}" : $"已按键{Quiet}", ct, focus, typing);
     }
 
     /// <summary>What the page says about its own viewport — the numbers a screen point is converted with.</summary>
@@ -659,7 +829,9 @@ public sealed class CdpDomSource
         IReadOnlyList<CdpCommand> commands,
         string method,
         string okDetail,
-        CancellationToken ct)
+        CancellationToken ct,
+        string? focusExpression = null,
+        bool verifyValue = false)
     {
         var attempted = false;
         try
@@ -678,12 +850,14 @@ public sealed class CdpDomSource
             {
                 if (!attempted) DesktopMutationLock.ThrowIfCancelledOrUnauthorized(ct);
                 attempted = true;
-            }).ConfigureAwait(false);
+            }, focusExpression, verifyValue).ConfigureAwait(false);
 
             return outcome switch
             {
                 null => attempted ? new UiaInvocation(false, method, "页面未确认输入投递结果") : null,
-                { Error: null } => new UiaInvocation(true, method, okDetail),
+                { FocusFailed: true } => new UiaInvocation(false, "cdp.stale", outcome.Error!)
+                    { Evidence = DeliveryEvidence.NotDelivered },
+                { Error: null } => new UiaInvocation(true, method, okDetail) { StateChanged = outcome.Changed },
                 _ => new UiaInvocation(false, method, $"页面调试协议拒绝了命令（{outcome.Error}）")
                 { Evidence = outcome.Completed > 0 ? DeliveryEvidence.Unknown : DeliveryEvidence.NotDelivered },
             };
@@ -1013,6 +1187,13 @@ public sealed class CdpDomSource
             throw new WebSocketException("the debug target did not acknowledge Runtime.enable");
         }
 
+        private async Task<string?> EvaluateLockedAsync(string expression, CancellationToken ct)
+        {
+            var reply = await RoundTripAsync("Runtime.evaluate", new { expression, returnByValue = true, awaitPromise = true }, ct)
+                .ConfigureAwait(false);
+            return reply is null ? null : Extract(reply);
+        }
+
         public async Task<string?> EvaluateAsync(string expression, CancellationToken ct, Action? beforeSend = null)
         {
             // One request at a time: replies are matched by id, and two in flight would leave this connection
@@ -1022,12 +1203,7 @@ public sealed class CdpDomSource
             try
             {
                 beforeSend?.Invoke();
-                var reply = await RoundTripAsync(
-                    "Runtime.evaluate",
-                    new { expression, returnByValue = true, awaitPromise = true },
-                    ct).ConfigureAwait(false);
-
-                return reply is null ? null : Extract(reply);
+                return await EvaluateLockedAsync(expression, ct).ConfigureAwait(false);
             }
             catch (WebSocketException)
             {
@@ -1085,9 +1261,10 @@ public sealed class CdpDomSource
         /// browser is concerned, and an unfocused page ignores key input and drops <c>:focus</c> styling. This
         /// changes what the page believes, not what the user sees.
         /// </summary>
-        public sealed record BatchResult(int Completed, string? Error = null);
+        public sealed record BatchResult(int Completed, string? Error = null, bool FocusFailed = false, bool Changed = false);
 
-        public async Task<BatchResult?> RunAsync(IReadOnlyList<CdpCommand> commands, CancellationToken ct, Action beforeSend)
+        public async Task<BatchResult?> RunAsync(IReadOnlyList<CdpCommand> commands, CancellationToken ct, Action beforeSend,
+            string? focusExpression, bool verifyValue)
         {
             await _gate.WaitAsync(ct).ConfigureAwait(false);
 
@@ -1105,6 +1282,18 @@ public sealed class CdpDomSource
 
                     _focusEmulated = ErrorOf(enabled) is null;
                     if (!_focusEmulated) return new BatchResult(0, "Emulation.setFocusEmulationEnabled: " + ErrorOf(enabled));
+                }
+
+                // Emulation may itself trigger focus handlers. Resolve the field afterwards, on this socket,
+                // and keep the same gate until the input and its verification have finished.
+                if (focusExpression is not null)
+                {
+                    DesktopMutationLock.ThrowIfCancelledOrUnauthorized(ct);
+                    var focus = await EvaluateLockedAsync(focusExpression, ct).ConfigureAwait(false);
+                    if (focus is null) return null;
+                    using var result = JsonDocument.Parse(focus);
+                    if (!result.RootElement.TryGetProperty("ok", out var ok) || !ok.GetBoolean())
+                        return new BatchResult(0, "页面控件未获得焦点或不可编辑", FocusFailed: true);
                 }
 
                 var completed = 0;
@@ -1129,6 +1318,20 @@ public sealed class CdpDomSource
                     }
                 }
 
+                if (verifyValue)
+                {
+                    try
+                    {
+                        var changed = await EvaluateLockedAsync(InputChangedScript, ct).ConfigureAwait(false);
+                        return new BatchResult(completed, Changed: changed == "true");
+                    }
+                    catch (Exception error) when (error is WebSocketException or JsonException or OperationCanceledException
+                        or InvalidOperationException or KeyNotFoundException)
+                    {
+                        // A failed verification cannot undo an acknowledged input.
+                        return new BatchResult(completed);
+                    }
+                }
                 return new BatchResult(completed);
             }
             catch (WebSocketException)
@@ -1264,7 +1467,7 @@ public sealed class CdpDomSource
                 _ => value.GetRawText(),
             };
         }
-        catch (JsonException)
+        catch (Exception error) when (error is JsonException or KeyNotFoundException or InvalidOperationException)
         {
             return null;
         }

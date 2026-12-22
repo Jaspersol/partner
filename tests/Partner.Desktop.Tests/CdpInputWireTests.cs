@@ -312,6 +312,25 @@ public sealed class CdpInputWireTests
     }
 
     [Fact]
+    public async Task Named_input_uses_one_page_for_focus_typing_and_verification()
+    {
+        await using var first = new FakeDebugTarget(evaluate: expression =>
+            expression.Contains("return check();", StringComparison.Ordinal) ? true : new { ok = true });
+        await using var other = new FakeDebugTarget();
+        var lookups = 0;
+        var source = new CdpDomSource(connect: (_, _) => Task.FromResult<CdpPage?>(++lookups == 1 ? first.Page : other.Page));
+        var target = CdpDomSource.ToElement(new CdpElementRecord("doc-0", "Query", "textbox", 0, 0, 40, 20), "ab", 0, 0, 1);
+        var sent = await source.InputOnElementAsync(first.Port, "stand-in", target, ActionKind.TypeText,
+            new ActionParams { Text = "hello" }, default);
+        Assert.NotNull(sent);
+        Assert.True(sent.Ok);
+        Assert.True(sent.StateChanged);
+        Assert.Equal(1, lookups);
+        Assert.Single(first.Commands, command => command.Method == "Input.insertText");
+        Assert.Empty(other.Commands);
+    }
+
+    [Fact]
     public async Task A_named_uia_media_control_is_invoked_once_and_verified_against_its_observed_page()
     {
         const string documentId = "00000000000000000000000000000001";
