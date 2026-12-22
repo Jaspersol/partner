@@ -135,7 +135,7 @@ public static class DesktopEndpoints
             return Results.Ok(new { approval = stored.Desktop.Approval, changed });
         });
 
-        app.MapPost("/api/desktop/observe", async (ApiContext ctx, string? entityId, bool? includeShortcuts, CancellationToken ct) =>
+        app.MapPost("/api/desktop/observe", async (ApiContext ctx, string? entityId, bool? includeShortcuts, bool? includeNative, CancellationToken ct) =>
         {
             var disabled = DisabledReason(ctx);
             if (disabled is not null)
@@ -146,9 +146,8 @@ public static class DesktopEndpoints
             // Observing is what issues the leases an action must carry, so this is the only way in.
             var policy = new Partner.Desktop.Tools.DesktopToolPolicy(ctx.Settings.Load().Desktop.AllowedWindowTitles);
             var shortcuts = includeShortcuts == true && !string.IsNullOrWhiteSpace(entityId);
-            var observation = ctx.Desktop.Observe(walkWindow: window => policy.Allows(window.Title)
-                && (entityId is null || window.Handle.ToString("x") == entityId), includeShortcuts: shortcuts);
-            await ctx.Desktop.AddDomElementsAsync(entityId, ct, observation.WalkedWindows, shortcuts).ConfigureAwait(false);
+            var observation = await ctx.Desktop.ObserveAsync(window => policy.Allows(window.Title)
+                && (entityId is null || window.Handle.ToString("x") == entityId), shortcuts, ct, includeNative == true).ConfigureAwait(false);
 
             var entities = observation.Entities
                 .Where(entity => policy.Allows(entity.Label))
@@ -169,6 +168,7 @@ public static class DesktopEndpoints
                             elementId = element.ElementId,
                             name = element.Name,
                             role = element.Role,
+                            text = element.Text,
                             shortcuts = shortcuts ? element.Shortcuts : null,
                             value = element.Value,
                             clickAt = new { x = element.Centre.X, y = element.Centre.Y },

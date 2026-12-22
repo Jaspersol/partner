@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using Partner.Core.Diagnostics;
 using Partner.Desktop.Capture;
 using Partner.Desktop.Input;
 using Partner.Desktop.Interop;
@@ -513,9 +515,119 @@ public sealed partial class DesktopAutomation : IDisposable
         Func<DesktopWindow, bool>? walkWindow = null,
         bool includeShortcuts = false)
     {
-        var watch = System.Diagnostics.Stopwatch.StartNew();
-        var windows = _windows();
+        var watch = Stopwatch.StartNew();
+        return ObserveCore(_windows(), scope, payloadBytes, elementsFor, walkWindow, includeShortcuts, watch, null);
+    }
 
+    private sealed record PageControls(CdpDomSource.CdpDomSnapshot Page, IReadOnlyList<UiElement> Elements);
+
+    /// <summary>Read page controls first. Empty or unavailable pages still get a native walk.</summary>
+    public async Task<DesktopObservation> ObserveAsync(Func<DesktopWindow, bool>? walkWindow = null,
+        bool includeShortcuts = false, CancellationToken ct = default, bool includeNative = false)
+    {
+        var watch = Stopwatch.StartNew();
+        var windows = _windows();
+        var selected = windows.Where(window => walkWindow?.Invoke(window) != false).ToList();
+        var pages = new Dictionary<string, PageControls>();
+        foreach (var window in selected.DistinctBy(window => window.ProcessId))
+        {
+            ct.ThrowIfCancellationRequested();
+            var id = window.Handle.ToString("x");
+            var page = await ReadPageAsync(id, window.ProcessId, window.ProcessName, window.Title, includeShortcuts, ct)
+                .ConfigureAwait(false);
+            if (page is not null) pages.Add(id, page);
+        }
+
+        ct.ThrowIfCancellationRequested();
+        var handles = selected.Select(window => window.Handle).ToHashSet();
+        return ObserveCore(windows, ObserveScope.Action, 0, null,
+            walkWindow is null ? null : window => handles.Contains(window.Handle), includeShortcuts, watch, pages, includeNative);
+    }
+
+    private async Task<PageControls?> ReadPageAsync(string id, int processId, string? process, string title,
+        bool shortcuts, CancellationToken ct, string? waitText = null, bool exact = false)
+    {
+        if (_cdp is null || _cdpPorts is null) return null;
+        var watch = Stopwatch.StartNew();
+        var handle = ParseHandle(id);
+        (int X, int Y) client;
+        CdpDomSource.CdpDomSnapshot? page;
+        try
+        {
+            var port = _cdpPorts.PortOf(processId) ?? await _cdpPorts.DiscoverAsync(processId, process, ct).ConfigureAwait(false);
+            if (port is null) return null;
+            client = _clientOrigin(handle);
+            if (client == (-1, -1)) return null;
+            page = await _cdp.ReadAsync(port.Value, title, ct, shortcuts, waitText, exact).ConfigureAwait(false);
+        }
+        catch (Exception) when (!ct.IsCancellationRequested)
+        {
+            LatencyTracker.Record("desktop.dom.fallback", watch.Elapsed);
+            return null;
+        }
+        LatencyTracker.Record(page switch
+        {
+            null or { Elements.Count: 0 } => "desktop.dom.fallback",
+            { Reused: true } => "desktop.dom.reused",
+            _ => "desktop.dom.read",
+        }, watch.Elapsed);
+        if (page is null) return null;
+        if (page.InnerWidth > 0 && page.InnerHeight > 0 && _clientRect(handle) is { } rect)
+        {
+            client = CdpInput.ViewportOrigin(rect, page.InnerWidth, page.InnerHeight, page.DevicePixelRatio) ?? client;
+        }
+        return new PageControls(page, page.Elements.Select(record =>
+            CdpDomSource.ToElement(record, id, client.X, client.Y, page.DevicePixelRatio)).ToList());
+    }
+
+    internal async Task<DesktopObservation?> WaitForPageElementAsync(UiEntity window, Func<UiElement, bool> matches,
+        TimeSpan timeout, CancellationToken ct, string? waitText, bool exact)
+    {
+        if (_cdp is null || _cdpPorts?.PortOf(window.ProcessId) is not { } port) return null;
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        budget.CancelAfter(timeout);
+        var elapsed = Stopwatch.StartNew();
+        try
+        {
+            while (elapsed.Elapsed < timeout)
+            {
+                budget.Token.ThrowIfCancellationRequested();
+                var controls = await ReadPageAsync(window.EntityId, window.ProcessId, window.Value, window.Label,
+                    false, budget.Token, waitText, exact).ConfigureAwait(false);
+                if (controls is not null && (controls.Page.TextFound || controls.Elements.Any(matches)))
+                {
+                    var watch = Stopwatch.StartNew();
+                    var windows = _windows();
+                    budget.Token.ThrowIfCancellationRequested();
+                    var current = windows.FirstOrDefault(candidate => candidate.Handle.ToString("x") == window.EntityId);
+                    if (current is null || current.ProcessId != window.ProcessId || current.ProcessStartTicks != window.ProcessStartTicks)
+                        return null;
+                    // A page containing only static text is already a successful wait. Avoid UIA settling.
+                    return ObserveCore(windows, ObserveScope.Action, 0, window.EntityId, null, false, watch,
+                        new Dictionary<string, PageControls> { [window.EntityId] = controls });
+                }
+
+                // Check the epoch in the same evaluation that subscribes, so a change between calls is never lost.
+                // A short timer also covers navigation, CSS changes and programmatically assigned values.
+                if (controls?.Page is { DocumentId: { } documentId, Token: not null } page)
+                    await _cdp.WaitForChangeAsync(port, window.Label, documentId, page.Epoch, 400, budget.Token).ConfigureAwait(false);
+                else
+                    await Task.Delay(100, budget.Token).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { }
+        finally
+        {
+            LatencyTracker.Record("desktop.dom.wait", elapsed.Elapsed);
+        }
+        ct.ThrowIfCancellationRequested();
+        return null;
+    }
+
+    private DesktopObservation ObserveCore(IReadOnlyList<DesktopWindow> windows, ObserveScope scope, int payloadBytes,
+        string? elementsFor, Func<DesktopWindow, bool>? walkWindow, bool includeShortcuts, Stopwatch watch,
+        Dictionary<string, PageControls>? pages, bool includeNative = false)
+    {
         // Narrower than "every window": a UI Automation tree is read only for the windows asked for. The rest
         // still appear as windows (they are on the desktop), and keep whatever elements the model was last shown.
         var partial = elementsFor is not null || walkWindow is not null;
@@ -532,16 +644,35 @@ public sealed partial class DesktopAutomation : IDisposable
         // the previous walk produced and the invariant an element id's meaning rests on.
         var walks = new Dictionary<string, (IReadOnlyList<UiElement> Elements, IReadOnlyList<IUiNode> Nodes)>(StringComparer.Ordinal);
         var truncated = new Dictionary<string, WalkStopReason>(StringComparer.Ordinal);
+        var retained = new HashSet<string>(StringComparer.Ordinal);
+        var documents = new Dictionary<string, (string Id, bool Complete)>();
+        IReadOnlyList<UiElement> previousElements = [];
         if (partial)
         {
-            foreach (var (id, walk) in _walkState.Walks)
+            WalkSnapshot previousWalk;
+            lock (_domGate)
             {
-                walks[id] = walk;
+                previousWalk = _walkState;
+                if (_lastObservation is { } previous)
+                {
+                    previousElements = previous.Elements;
+                    foreach (var (id, document) in previous.DomDocuments) documents[id] = document;
+                    foreach (var window in windows)
+                    {
+                        var id = window.Handle.ToString("x");
+                        if (previous.Find(id) is { } old && old.ProcessId == window.ProcessId
+                            && old.ProcessStartTicks == window.ProcessStartTicks) retained.Add(id);
+                    }
+                }
+            }
+            foreach (var (id, walk) in previousWalk.Walks)
+            {
+                if (retained.Contains(id)) walks[id] = walk;
             }
 
-            foreach (var (id, reason) in _walkState.Truncated)
+            foreach (var (id, reason) in previousWalk.Truncated)
             {
-                truncated[id] = reason;
+                if (retained.Contains(id)) truncated[id] = reason;
             }
         }
 
@@ -560,6 +691,17 @@ public sealed partial class DesktopAutomation : IDisposable
             }
 
             walked.Add(windowId);
+            if (pages?.GetValueOrDefault(windowId) is { } controls && (controls.Elements.Count > 0 || controls.Page.TextFound))
+            {
+                elements.AddRange(controls.Elements);
+                if (!includeNative)
+                {
+                    walks.Remove(windowId);
+                    truncated.Remove(windowId);
+                    if (controls.Page.Truncated) truncated[windowId] = WalkStopReason.Depth;
+                    continue;
+                }
+            }
 
             // Numbered by the same helper the picture's marks go through, so an id on a mark and the id in this
             // observation name the same control. A walk substitute (or a provider that breaks outside its own
@@ -567,6 +709,7 @@ public sealed partial class DesktopAutomation : IDisposable
             IReadOnlyList<UiElement> numbered;
             IReadOnlyList<IUiNode> nodes;
             WalkStopReason stopped;
+            var walkStart = Stopwatch.GetTimestamp();
             try
             {
                 (numbered, nodes, stopped) = _walk(window.Handle, windowId, includeShortcuts);
@@ -578,6 +721,7 @@ public sealed partial class DesktopAutomation : IDisposable
                 stopped = UiaErrors.Classify(error);
             }
 
+            LatencyTracker.Record("desktop.uia.walk", Stopwatch.GetElapsedTime(walkStart));
             elements.AddRange(numbered);
 
             walks[windowId] = (numbered, nodes);
@@ -595,22 +739,12 @@ public sealed partial class DesktopAutomation : IDisposable
             }
         }
 
-        // Published before the observation that reads them: the entities below and any act that follows see one
-        // consistent pair. A full walk drops the previous snapshot entirely, which is what keeps a closed
-        // window's live controls from being held for the life of the process.
-        _walkState = new WalkSnapshot(walks, truncated);
-
-        if (partial && _lastObservation is not null)
-        {
-            // The windows that were not re-walked keep what the model was shown, because those ids are what it
-            // is holding — and a screenshot of one of them must still find its marks.
-            elements.AddRange(_lastObservation.Elements.Where(element => !walked.Contains(element.WindowId)));
-        }
+        retained.ExceptWith(walked);
+        elements.AddRange(previousElements.Where(element => retained.Contains(element.WindowId)));
 
         elements = MarkAmbiguous(elements);
 
         watch.Stop();
-        _leases.ObservedRoundTripMs = watch.Elapsed.TotalMilliseconds;
 
         // Stamped after the walk, not before it. Reading the UIA trees of nine windows takes seconds, while the
         // window enumeration is a few milliseconds. A lease stamped before the walk begins its life already
@@ -647,26 +781,42 @@ public sealed partial class DesktopAutomation : IDisposable
             .ToList();
 
         // Issue one lease per entity so an action can be gated on it.
-        var decision = _ttlPolicy.Compute(scope, entities.Count, payloadBytes, _leases.ObservedRoundTripMs);
-        foreach (var entity in entities)
-        {
-            _leases.Issue(entity, obsId, now, decision.TtlMs);
-        }
-
-        _leases.EvictExpired(now);
-
+        var decision = _ttlPolicy.Compute(scope, entities.Count, payloadBytes, watch.Elapsed.TotalMilliseconds);
         var observation = new DesktopObservation
         {
             ObsId = obsId,
             TargetKey = "desktop",
             Timestamp = now,
-            Sources = new[] { "win32.enumwindows", "uia3.com" },
+            Sources = pages is { Count: > 0 }
+                ? walks.Count == 0 ? ["win32.enumwindows", "cdp.dom"] : ["win32.enumwindows", "uia3.com", "cdp.dom"]
+                : ["win32.enumwindows", "uia3.com"],
             Entities = entities,
             Elements = elements,
             WalkedWindows = partial ? walked : null,
         };
 
-        _lastObservation = observation;
+        foreach (var (id, document) in documents)
+        {
+            if (retained.Contains(id)) observation.DomDocuments[id] = document;
+        }
+        if (pages is not null)
+        {
+            foreach (var (id, controls) in pages)
+            {
+                if (controls.Page.DocumentId is { } documentId)
+                    observation.DomDocuments[id] = (documentId, !controls.Page.Truncated);
+            }
+        }
+
+        // Publish nodes, leases and their observation together after all page and UIA reads complete.
+        lock (_domGate)
+        {
+            _leases.ObservedRoundTripMs = watch.Elapsed.TotalMilliseconds;
+            foreach (var entity in entities) _leases.Issue(entity, obsId, now, decision.TtlMs);
+            _leases.EvictExpired(now);
+            _walkState = new WalkSnapshot(walks, truncated);
+            _lastObservation = observation;
+        }
         RecordTelemetry(observation, watch.Elapsed.TotalMilliseconds);
         return observation;
     }
@@ -737,7 +887,8 @@ public sealed partial class DesktopAutomation : IDisposable
         ActionParams parameters,
         CancellationToken ct = default,
         string? expectedObservationId = null,
-        DesktopToolPolicy? policy = null)
+        DesktopToolPolicy? policy = null,
+        bool pageOnly = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(entityId);
         ArgumentNullException.ThrowIfNull(parameters);
@@ -808,7 +959,15 @@ public sealed partial class DesktopAutomation : IDisposable
             watched = (watchedNode, watchedState);
         }
 
-        var before = verifiesAfterwards && watched is null
+        var namedDom = parameters.ElementId?.Contains(DomMarker, StringComparison.Ordinal) == true;
+        var domTarget = namedDom ? observation.FindElement(parameters.ElementId!) : null;
+        if (namedDom && (domTarget is null || domTarget.WindowId != entityId
+            || parameters.ElementIdentity is { } digest && digest != domTarget.IdentityDigest))
+            return Refused(actionId, observation.ObsId, entityId, kind, parameters, "stale_element");
+        var directClick = namedDom && kind == ActionKind.LeftClick && parameters.Within is null && parameters.ClickCount == 1;
+        var watchInput = namedDom && kind == ActionKind.TypeText;
+        var pageKey = pageOnly && kind == ActionKind.KeyPress;
+        var before = verifiesAfterwards && watched is null && !directClick && !watchInput && !pageKey
             ? await CaptureWindowAsync(handle, ct).ConfigureAwait(false)
             : CaptureResult.Failed("skipped", watched is null ? "aim-only kind does not need a before-frame" : "verified by control state");
 
@@ -826,21 +985,40 @@ public sealed partial class DesktopAutomation : IDisposable
 
         // Typing into a page's own field starts with that field holding the focus: the page's debug protocol
         // inserts text wherever the focus is, and the field the model named is not necessarily it.
-        if (background && kind == ActionKind.TypeText && parameters.ElementId is { Length: > 0 } fieldId)
-        {
-            DesktopMutationLock.ThrowIfCancelledOrUnauthorized(ct);
-            if (await TryActDomAsync(handle, entityId, fieldId, ActionKind.Focus, ct).ConfigureAwait(false) is { Ok: false })
-            {
-                return Refused(actionId, observation.ObsId, entityId, kind, parameters, "stale_element");
-            }
-        }
-
+        var dispatchStart = Stopwatch.GetTimestamp();
         DesktopMutationLock.ThrowIfCancelledOrUnauthorized(ct);
-        var injection = parameters.ElementId is { Length: > 0 } domElementId
-            ? await TryActDomAsync(handle, entityId, domElementId, kind, ct).ConfigureAwait(false) is { } dom
-                ? FromInvocation(dom)
-                : TryElementPattern()
-            : TryElementPattern();
+        UiaInvocation? dom = null;
+        if (domTarget is not null && kind is ActionKind.TypeText or ActionKind.KeyPress)
+        {
+            if (_cdp is null || _cdpPorts?.PortOf(entity.ProcessId) is not { } port)
+                return Refused(actionId, observation.ObsId, entityId, kind, parameters, "stale_element");
+            dom = await _cdp.InputOnElementAsync(port, entity.Label, domTarget,
+                kind, parameters, ct).ConfigureAwait(false);
+            if (dom is null) return Refused(actionId, observation.ObsId, entityId, kind, parameters, "stale_element");
+        }
+        else if (directClick || namedDom && kind is ActionKind.Focus or ActionKind.ScrollIntoView)
+        {
+            dom = await TryActDomAsync(handle, entityId, parameters.ElementId!, kind, ct).ConfigureAwait(false);
+            if (dom is null) return Refused(actionId, observation.ObsId, entityId, kind, parameters, "stale_element");
+        }
+        InjectionResult? injection = null;
+        if (dom is not null)
+        {
+            injection = FromInvocation(dom);
+            method = kind is ActionKind.TypeText or ActionKind.KeyPress ? "cdp.input" : "cdp.dom";
+        }
+        else if (pageKey)
+        {
+            if (!TargetStillMatches()) return Refused(actionId, observation.ObsId, entityId, kind, parameters, "stale_element");
+            injection = await CdpInputAsync(kind, handle, entity, parameters, ct).ConfigureAwait(false);
+            if (injection is null) return Refused(actionId, observation.ObsId, entityId, kind, parameters, "stale_element");
+            method = "cdp.input";
+        }
+        else if (!namedDom)
+        {
+            injection = TryElementPattern();
+            if (injection is not null) method = "uia";
+        }
 
         // The pattern layer refused because the index no longer names the observed control. A coordinate
         // fallback would click whatever moved into that place, which is the wrong action.
@@ -849,8 +1027,6 @@ public sealed partial class DesktopAutomation : IDisposable
         {
             return Refused(actionId, observation.ObsId, entityId, kind, parameters, "stale_element");
         }
-
-        if (injection is not null) method = injection.Detail.StartsWith("cdp.", StringComparison.Ordinal) ? "cdp.dom" : "uia";
 
         var raised = false;
 
@@ -910,10 +1086,23 @@ public sealed partial class DesktopAutomation : IDisposable
             if (kind == ActionKind.Focus) method = "win32.focus";
         }
 
+        LatencyTracker.Record("desktop.act.dispatch", Stopwatch.GetElapsedTime(dispatchStart));
+        var verifyStart = Stopwatch.GetTimestamp();
         VerifyResult? verify;
         if (!verifiesAfterwards)
         {
             verify = null;
+        }
+        else if (pageKey)
+        {
+            verify = VerifyResult.Indeterminate("页面按键的效果由后续 Wait 步骤确认", 0, "cdp.input");
+        }
+        else if (directClick || watchInput)
+        {
+            var changed = dom?.StateChanged == true;
+            var elapsed = Stopwatch.GetElapsedTime(verifyStart).TotalMilliseconds;
+            verify = changed ? new VerifyResult(VerifyDecision.AnyChange, 0, "dom.state", null, elapsed)
+                : VerifyResult.Indeterminate("页面控件未报告可确认的状态变化", elapsed, "dom.state");
         }
         else if (watched is { } control)
         {
@@ -924,6 +1113,7 @@ public sealed partial class DesktopAutomation : IDisposable
             verify = await VerifyAsync(handle, injection, parameters, before, observation, ct).ConfigureAwait(false);
         }
 
+        LatencyTracker.Record("desktop.act.verify", Stopwatch.GetElapsedTime(verifyStart));
         watch.Stop();
         lock (_latencyGate)
         {
@@ -931,7 +1121,7 @@ public sealed partial class DesktopAutomation : IDisposable
             _latencyNext = (_latencyNext + 1) % LatencySamples;
             _latencyCount = Math.Min(_latencyCount + 1, LatencySamples);
         }
-        Partner.Core.Diagnostics.LatencyTracker.Record("desktop_act", watch.Elapsed);
+        LatencyTracker.Record("desktop_act", watch.Elapsed);
 
         return new DesktopAction
         {
@@ -1093,35 +1283,10 @@ public sealed partial class DesktopAutomation : IDisposable
                 continue;
             }
 
-            // A port this agent opened, or failing that one the person opened on a Chromium-family window (found
-            // from the system's listener table, at most once in a while per process).
-            var port = _cdpPorts.PortOf(entity.ProcessId)
-                ?? await _cdpPorts.DiscoverAsync(entity.ProcessId, entity.Value, ct).ConfigureAwait(false);
-            if (port is not { } debugPort)
-            {
-                continue;
-            }
-
-            var client = _clientOrigin(ParseHandle(entity.EntityId));
-            if (client == (-1, -1))
-            {
-                continue;
-            }
-
-            var page = await _cdp.ReadAsync(debugPort, entity.Label, ct, includeShortcuts).ConfigureAwait(false);
-            if (page is null)
-            {
-                continue;
-            }
-
-            var elements = page.Elements
-                .Select(record => CdpDomSource.ToElement(
-                    record,
-                    entity.EntityId,
-                    client.X,
-                    client.Y,
-                    page.DevicePixelRatio))
-                .ToList();
+            var controls = await ReadPageAsync(entity.EntityId, entity.ProcessId, entity.Value, entity.Label, includeShortcuts, ct)
+                .ConfigureAwait(false);
+            if (controls is null) continue;
+            var (page, elements) = controls;
 
             // Only this window's own DOM elements are replaced: a fresh UI Automation walk already cleared
             // them, and adding again has to leave exactly one copy rather than accumulate.
@@ -1222,13 +1387,14 @@ public sealed partial class DesktopAutomation : IDisposable
             return null;
         }
 
-        if (kind is not (ActionKind.LeftClick or ActionKind.Focus))
+        if (kind is not (ActionKind.LeftClick or ActionKind.Focus or ActionKind.ScrollIntoView))
         {
             return null;
         }
 
-        var entity = _lastObservation?.Find(entityId);
-        if (entity is null)
+        var observation = _lastObservation;
+        var entity = observation?.Find(entityId);
+        if (entity is null || observation?.FindElement(elementId) is not { } expected || expected.WindowId != entityId)
         {
             return null;
         }
@@ -1240,7 +1406,8 @@ public sealed partial class DesktopAutomation : IDisposable
         }
 
         return await _cdp.ActAsync(debugPort, elementId[(marker + DomMarker.Length)..], entity.Label, ct,
-            focusOnly: kind == ActionKind.Focus).ConfigureAwait(false);
+            focusOnly: kind == ActionKind.Focus, expected: expected,
+            scrollOnly: kind == ActionKind.ScrollIntoView).ConfigureAwait(false);
     }
 
     /// <summary>Acts on a named control through its UI Automation pattern, or null when that does not apply: the

@@ -69,6 +69,7 @@ public sealed class DesktopObserveTool(DesktopAutomation automation, DesktopTool
           "nameContains":{"type":"string","description":"只列名称包含这个文字的控件"},
           "offset":{"type":"integer","description":"每个窗口跳过前多少个匹配的控件，用来翻页；上一次结果里的 nextOffset 就是下一页的起点"},
           "compact":{"type":"boolean","description":"true 时不返回每个控件的 clickAt（按 elementId 操作不需要坐标），结果更短"},
+          "includeNative":{"type":"boolean","description":"需要浏览器地址栏、标签栏等原生控件时设为 true"},
           "includeShortcuts":{"type":"boolean","description":"配合 entityId 或 titleContains 返回对应控件的快捷键和菜单访问键"}
         },"additionalProperties":false}
         """);
@@ -85,33 +86,13 @@ public sealed class DesktopObserveTool(DesktopAutomation automation, DesktopTool
         DesktopObservation observation;
         try
         {
-            observation = filter.WholeDesktop
-                && !includeShortcuts
-                ? automation.Observe()
-                : automation.Observe(walkWindow: window => policy.Allows(window.Title) && selector(window),
-                    includeShortcuts: includeShortcuts);
-        }
-        catch (Exception error)
-        {
-            return new ToolResult(false, $"观察失败：{error.Message}");
-        }
-
-        // A browser page's own controls, for the windows that have one. Read after the window walk because it
-        // is a network round trip on top of it — and its absence changes nothing, since those windows were
-        // already reachable by coordinate.
-        var domElements = 0;
-        string? domNote = null;
-
-        try
-        {
-            domElements = await automation.AddDomElementsAsync(filter.EntityId, ct, observation.WalkedWindows, includeShortcuts).ConfigureAwait(false);
+            observation = await automation.ObserveAsync(
+                window => policy.Allows(window.Title) && (filter.WholeDesktop && filter.IsEmpty || selector(window)),
+                includeShortcuts, ct, includeNative: filter.IncludeNative || filter.WholeDesktop).ConfigureAwait(false);
         }
         catch (Exception error) when (error is not OperationCanceledException)
         {
-            // Silent before; the answer now says why the page's controls are missing, because "this window
-            // has no controls" and "the browser stopped answering" are different next steps.
-            domElements = 0;
-            domNote = $"页面 DOM 读失败（{error.Message}）：这些窗口只能走坐标路径";
+            return new ToolResult(false, $"观察失败：{error.Message}");
         }
 
         // Narrowed before serializing, not after: the point of the filter is that a nine-window desktop does
@@ -130,6 +111,11 @@ public sealed class DesktopObserveTool(DesktopAutomation automation, DesktopTool
                 + (observation.Entities.Count > 6 ? $"；…共 {observation.Entities.Count} 个" : string.Empty));
         }
 
+        var visibleIds = visible.Select(entity => entity.EntityId).ToHashSet(StringComparer.Ordinal);
+        var matching = observation.Elements.Where(element => visibleIds.Contains(element.WindowId)
+            && (observation.WalkedWindows is not { } inspected || inspected.Contains(element.WindowId))
+            && filter.Keeps(element)).ToLookup(element => element.WindowId);
+        var domElements = matching.Sum(group => group.Count(element => DesktopAutomation.IsDomElementOf(element, group.Key)));
         var entities = visible
             .Select(entity => new
             {
@@ -154,17 +140,17 @@ public sealed class DesktopObserveTool(DesktopAutomation automation, DesktopTool
                 // A window that was not looked into says so, instead of looking like a window with no controls.
                 elementsOmitted = observation.WalkedWindows is { } walked && !walked.Contains(entity.EntityId) ? true : (bool?)null,
                 // How many matching controls the cap left out, so a short list is not mistaken for a whole one.
-                hidden = Matching(observation, entity.EntityId, filter).Count is var total && total > filter.Skip + filter.Limit
+                hidden = matching[entity.EntityId].Count() is var total && total > filter.Skip + filter.Limit
                     ? total - filter.Skip - filter.Limit
                     : (int?)null,
-                elementsMore = Matching(observation, entity.EntityId, filter).Count is var moreTotal && moreTotal > filter.Skip + filter.Limit
+                elementsMore = matching[entity.EntityId].Count() is var moreTotal && moreTotal > filter.Skip + filter.Limit
                     ? moreTotal - filter.Skip - filter.Limit
                     : (int?)null,
                 // Where to continue: pass this as offset to read the next page of this window.
-                nextOffset = Matching(observation, entity.EntityId, filter).Count > filter.Skip + filter.Limit
+                nextOffset = matching[entity.EntityId].Count() > filter.Skip + filter.Limit
                     ? filter.Skip + filter.Limit
                     : (int?)null,
-                elements = Matching(observation, entity.EntityId, filter)
+                elements = matching[entity.EntityId]
                     .Skip(filter.Skip)
                     .Take(filter.Limit)
                     .Select(element => new
@@ -172,6 +158,7 @@ public sealed class DesktopObserveTool(DesktopAutomation automation, DesktopTool
                         elementId = element.ElementId,
                         name = element.Name,
                         role = element.Role,
+                        text = string.IsNullOrEmpty(element.Text) || element.Text == element.Name ? null : element.Text,
                         shortcuts = includeShortcuts ? element.Shortcuts : null,
                         // Null for a password field by construction; said out loud so the model knows the
                         // empty value is a refusal to report, not an empty field.
@@ -194,18 +181,9 @@ public sealed class DesktopObserveTool(DesktopAutomation automation, DesktopTool
             + (domElements > 0
                 ? $"\n（其中 {domElements} 个控件来自浏览器页面的 DOM：直接用 elementId 按名字点就行，"
                     + "不需要窗口在前台，也不受窗口被别的程序挡住影响。）"
-                : domNote is { Length: > 0 }
-                    ? $"\n（{domNote}）"
-                    : string.Empty)
+                : string.Empty)
             + BlindWindows(observation));
     }
-
-    private static List<UiElement> Matching(DesktopObservation observation, string windowId, DesktopObserveFilter filter) =>
-        observation.Elements
-            .Where(element => element.WindowId == windowId
-                && (observation.WalkedWindows is not { } inspected || inspected.Contains(windowId))
-                && filter.Keeps(element))
-            .ToList();
 
     private static string? Clip(string? value) =>
         value is null || value.Length <= DesktopObserveFilter.ValueChars ? value : value[..DesktopObserveFilter.ValueChars] + "…";
@@ -224,6 +202,7 @@ public sealed class DesktopObserveTool(DesktopAutomation automation, DesktopTool
                      .Where(entity => observation.WalkedWindows is not { } walked || walked.Contains(entity.EntityId))
                      .Take(6))
         {
+            if (observation.Elements.Any(element => DesktopAutomation.IsDomElementOf(element, entity.EntityId))) continue;
             var count = observation.Elements.Count(element =>
                 string.Equals(element.WindowId, entity.EntityId, StringComparison.Ordinal));
 
@@ -295,7 +274,8 @@ public sealed class DesktopObserveTool(DesktopAutomation automation, DesktopTool
         string? NameContains = null,
         int? Offset = null,
         bool Compact = false,
-        bool IncludeShortcuts = false)
+        bool IncludeShortcuts = false,
+        bool IncludeNative = false)
     {
         /// <summary>How many matching controls to skip per window: the cursor for reading a long list in pages.</summary>
         public int Skip => Math.Max(0, Offset ?? 0);
@@ -365,7 +345,8 @@ public sealed class DesktopObserveTool(DesktopAutomation automation, DesktopTool
                     arguments?.NameContains,
                     arguments?.Offset,
                     arguments?.Compact ?? false,
-                    arguments?.IncludeShortcuts ?? false);
+                    arguments?.IncludeShortcuts ?? false,
+                    arguments?.IncludeNative ?? false);
             }
             catch (JsonException)
             {
@@ -383,7 +364,8 @@ public sealed class DesktopObserveTool(DesktopAutomation automation, DesktopTool
         string? NameContains,
         int? Offset,
         bool? Compact,
-        bool? IncludeShortcuts);
+        bool? IncludeShortcuts,
+        bool? IncludeNative);
 }
 
 /// <summary>
