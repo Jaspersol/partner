@@ -169,6 +169,136 @@ public sealed class CdpDomLiveTests
     }
 
     [LiveDesktopFact]
+    public async Task Browser_steps_reuse_nodes_refresh_locators_and_wait_for_the_next_control()
+    {
+        var browser = BrowserPath() ?? throw new InvalidOperationException("Chromium browser required");
+        var port = CdpRegistry.FreePort();
+        var directory = Directory.CreateTempSubdirectory("partner-cdp-steps-");
+        var page = Path.Combine(directory.FullName, "steps.html");
+        const string title = "Partner browser steps";
+        await File.WriteAllTextAsync(page, """
+            <!doctype html><meta charset="utf-8"><title>Partner browser steps</title>
+            <input aria-label="查询" id="query"><input type="checkbox" aria-label="勾选" id="check">
+            <button aria-label="提交表单" id="submit">发送</button>
+            <script>
+              window.clicks = 0;
+              query.onkeydown = event => { if (event.key === 'Enter') window.entered = true; };
+              document.addEventListener('click', e => {
+                if (e.target.id !== 'submit') return;
+                window.clicks++;
+                setTimeout(() => {
+                  const done = document.createElement('button');
+                  done.innerText = '完成';
+                  document.body.append(done);
+                }, 180);
+              });
+            </script>
+            """);
+        using var process = Start(browser, port, Path.Combine(directory.FullName, "profile"), page);
+        try
+        {
+            var source = new CdpDomSource();
+            var initial = await WaitForPageAsync(source, port, title);
+            Assert.NotNull(initial);
+            var repeated = await source.ReadAsync(port, title);
+            Assert.True(repeated?.Reused);
+            Assert.Same(initial.Elements, repeated!.Elements);
+            await source.EvaluateAsync(port, "(query.value = 'a', true)", title);
+            var edited = await source.ReadAsync(port, title);
+            Assert.Equal("a", edited!.Elements[0].Value);
+            Assert.Same(initial.Elements[1], edited.Elements[1]);
+            await source.EvaluateAsync(port, "(query.value = '', true)", title);
+            DesktopWindow? window = null;
+            await WaitForAsync(() => Task.FromResult((window = WindowEnumerator.List().FirstOrDefault(candidate =>
+                candidate.ProcessId == process.Id && candidate.Title.Contains(title, StringComparison.Ordinal))) is not null),
+                "the browser window never appeared");
+            var id = window!.Handle.ToString("x");
+            var registry = new CdpRegistry();
+            registry.Register(process.Id, port);
+            var walks = 0;
+            using var desktop = new DesktopAutomation(cdp: source, cdpPorts: registry,
+                windows: () => [window], walk: (_, _) =>
+                {
+                    walks++;
+                    return ([], [], WalkStopReason.None);
+                });
+            var tool = new Tools.DesktopActTool(desktop, Tools.DesktopToolPolicy.Any, null!, supportsImages: false);
+            var observation = await desktop.ObserveAsync();
+            var submit = observation.Elements.Single(element => element.Text == "发送");
+            await source.EvaluateAsync(port, "(submit.replaceWith(submit.cloneNode(true)), true)", title);
+            var stale = await tool.InvokeAsync($$"""{"kind":"LeftClick","elementId":"{{submit.ElementId}}"}""");
+            Assert.False(stale.Ok, stale.Content);
+            Assert.Contains("STALE_REF", stale.Content);
+            var batch = await tool.InvokeAsync($$$"""
+                {"entityId":"{{{id}}}","kind":"Batch","steps":[
+                  {"kind":"TypeText","target":{"role":"textbox","name":"查询"},"text":"测试"},
+                  {"kind":"LeftClick","target":{"name":"勾选"}},
+                  {"kind":"KeyPress","virtualKey":13,"target":{"name":"查询"}},
+                  {"kind":"LeftClick","target":{"text":"发送","exact":true}},
+                  {"kind":"Wait","target":{"name":"完成"}}
+                ]}
+                """);
+            Assert.True(batch.Ok, batch.Content);
+            using var report = System.Text.Json.JsonDocument.Parse(batch.Content);
+            Assert.Equal(5, report.RootElement.GetProperty("completed").GetInt32());
+            var steps = report.RootElement.GetProperty("results");
+            Assert.Contains("delivered_verified", steps[0].GetProperty("delivery").GetString());
+            Assert.Contains("delivered_verified", steps[1].GetProperty("delivery").GetString());
+            Assert.Equal("测试", await source.EvaluateAsync(port, "query.value", title));
+            Assert.Equal("true", await source.EvaluateAsync(port, "window.entered", title));
+            Assert.Equal("true", await source.EvaluateAsync(port, "check.checked", title));
+            Assert.Equal("1", await source.EvaluateAsync(port, "window.clicks", title));
+            Assert.Contains(desktop.LastObservation!.Elements, element => element.Name == "完成");
+            var done = desktop.LastObservation.Elements.Single(element => element.Name == "完成");
+            await source.EvaluateAsync(port, "(document.querySelector('button:last-child').innerText = '其他', true)", title);
+            var renamed = await tool.InvokeAsync($$"""{"kind":"LeftClick","elementId":"{{done.ElementId}}"}""");
+            Assert.False(renamed.Ok, renamed.Content);
+            Assert.Contains("STALE_REF", renamed.Content);
+
+            // An accessible name can stay constant while the visible label changes.
+            var sent = desktop.LastObservation.Elements.Single(element => element.Text == "发送");
+            await source.EvaluateAsync(port, "(submit.innerText = '取消', true)", title);
+            var changed = await tool.InvokeAsync($$"""{"kind":"LeftClick","elementId":"{{sent.ElementId}}"}""");
+            Assert.False(changed.Ok, changed.Content);
+            Assert.Equal("1", await source.EvaluateAsync(port, "window.clicks", title));
+
+            // A focus handler can redirect input on the microtask queue.
+            await source.EvaluateAsync(port, "(query.blur(), query.onfocus = () => queueMicrotask(() => check.focus()), true)", title);
+            var redirected = await tool.InvokeAsync($$$"""
+                {"kind":"TypeText","entityId":"{{{id}}}","target":{"name":"查询"},"text":"other"}
+                """);
+            Assert.False(redirected.Ok, redirected.Content);
+            Assert.Equal("测试", await source.EvaluateAsync(port, "query.value", title));
+
+            var waiter = new Tools.DesktopWaitTool(desktop);
+            var textWait = $$$"""{"kind":"element","entityId":"{{{id}}}","target":{"text":"搜索结果","exact":true},"timeoutMs":1500}""";
+            await source.EvaluateAsync(port, """
+                (() => {
+                  document.body.innerHTML = '<h2 hidden>搜索结果</h2>';
+                  setTimeout(() => document.querySelector('h2').hidden = false, 120);
+                  return true;
+                })()
+                """, title);
+            var heading = await waiter.InvokeAsync(textWait);
+            Assert.True(heading.Ok, heading.Content);
+            Assert.Contains("页面文字已出现", heading.Content);
+            Assert.Empty(desktop.LastObservation.Elements);
+            Assert.Equal("false", await source.EvaluateAsync(port, "document.querySelector('h2').hidden", title));
+            Assert.Equal(0, walks);
+        }
+        finally
+        {
+            if (!process.HasExited)
+            {
+                process.Kill(entireProcessTree: true);
+                await process.WaitForExitAsync();
+            }
+            try { directory.Delete(recursive: true); }
+            catch (IOException) { }
+        }
+    }
+
+    [LiveDesktopFact]
     public async Task Browser_media_resolves_controls_once_and_checks_page_shortcut_focus()
     {
         var browser = BrowserPath() ?? throw new InvalidOperationException("Chromium browser required");

@@ -394,6 +394,7 @@ public sealed class DesktopActTool(
         "desktop_act",
         "对 desktop_observe 返回的窗口或控件执行一次动作。kind 取 focus / movePointer / leftClick / rightClick / "
         + "doubleClick / keyPress / typeText / scroll / scrollIntoView / drag。"
+        + "浏览器页面可用 kind=Batch、entityId 和 steps 顺序执行多步，Wait 等页面控件出现，失败即停，已执行的步骤不可重放。"
         + "媒体目标使用 kind=Media、mediaAction=Play/Pause/NextTrack 和指定窗口的 entityId（也可指定控制该动作的 elementId）。"
         + "给了 elementId 就按控件操作（leftClick / focus / scrollIntoView 优先走 UI Automation 的 "
         + "Invoke / Select / Toggle / ScrollItem 允许后台操作；原生控件 SetFocus 可能激活窗口；控件没有对应 pattern 时才考虑其中心点），不必再给坐标；"
@@ -417,9 +418,16 @@ public sealed class DesktopActTool(
         {"type":"object","properties":{
           "entityId":{"type":"string","description":"窗口 id；给了 elementId 或 x/y 时可省略"},
           "elementId":{"type":"string","description":"控件 id，来自 desktop_observe"},
-          "target":{"type":"object","properties":{"name":{"type":"string"},"role":{"type":"string"}},"description":"不给 elementId 时，按名字（和可选的类型）找控件；同名不止一个时会拒绝并列出候选，不会猜"},
+          "target":{"type":"object","properties":{"name":{"type":"string"},"role":{"type":"string"},"text":{"type":"string"},"exact":{"type":"boolean"}},"description":"按 name 或可见 text 及可选 role 唯一定位；默认先精确再包含，exact=true 仅精确匹配"},
           "toElementId":{"type":"string","description":"拖拽终点控件 id（与 toX/toY 二选一）"},
-          "kind":{"type":"string","enum":["Focus","MovePointer","LeftClick","RightClick","DoubleClick","KeyPress","TypeText","Scroll","ScrollIntoView","Drag","Media"]},
+          "kind":{"type":"string","enum":["Focus","MovePointer","LeftClick","RightClick","DoubleClick","KeyPress","TypeText","Scroll","ScrollIntoView","Drag","Media","Batch"]},
+          "steps":{"type":"array","minItems":1,"items":{"type":"object","properties":{
+            "kind":{"type":"string","enum":["LeftClick","Focus","ScrollIntoView","TypeText","KeyPress","Wait"]},
+            "elementId":{"type":"string"},
+            "target":{"type":"object","properties":{"name":{"type":"string"},"role":{"type":"string"},"text":{"type":"string"},"exact":{"type":"boolean"}}},
+            "text":{"type":"string"},"virtualKey":{"type":"integer"},"modifiers":{"type":"array","items":{"type":"string"}},
+            "timeoutMs":{"type":"integer","description":"Wait 最长等待毫秒数，默认 3000，上限 5000"}
+          },"required":["kind"],"additionalProperties":false},"description":"每步提供 target 或 elementId；KeyPress 也可直接发送给页面"},
           "mediaAction":{"type":"string","enum":["Play","Pause","NextTrack"],"description":"目标播放状态或下一首。仅用于 kind=Media"},
           "x":{"type":"integer","description":"屏幕坐标 x"},
           "y":{"type":"integer","description":"屏幕坐标 y"},
@@ -456,16 +464,80 @@ public sealed class DesktopActTool(
         DesktopActArguments? arguments, Action<DesktopAction>? recordAction, CancellationToken ct)
     {
         using var mutation = new ReleasableMutation(await DesktopMutationLock.AcquireAsync(ct).ConfigureAwait(false));
-        if (isEnabled is not null && !isEnabled())
-        {
-            return DesktopResultContract.Refuse(DesktopResultContract.PolicyDenied, "桌面能力未启用");
-        }
-
-
         if (arguments is null)
         {
             return DesktopResultContract.Refuse(DesktopResultContract.InvalidArgs, "参数不是合法 JSON");
         }
+
+        if (arguments.IsBatch) return await ExecuteBatchAsync(arguments, mutation, ct).ConfigureAwait(false);
+        return await ExecuteStepAsync(arguments, recordAction, mutation, ct).ConfigureAwait(false);
+    }
+
+    private async Task<ToolResult> ExecuteBatchAsync(DesktopActArguments arguments, ReleasableMutation mutation, CancellationToken ct)
+    {
+        if (arguments.EntityId is not { Length: > 0 } id || arguments.Steps is not { Count: > 0 } steps)
+            return BatchError(DesktopResultContract.InvalidArgs, "Batch 需要 entityId 和非空 steps");
+        for (var index = 0; index < steps.Count; index++)
+        {
+            if (steps[index] is not { } candidate || !candidate.ValidFor(id))
+                return BatchError(DesktopResultContract.InvalidArgs, "请检查步骤类型、目标窗口、页面控件或按键参数", index + 1);
+        }
+        var window = automation.LastObservation?.Find(id);
+        if (window is null || !automation.HasPage(window))
+            return BatchError(DesktopResultContract.StaleRef, "Batch 需要已观察的 CDP 页面窗口");
+
+        static ToolResult BatchError(string code, string error, int? failedStep = null) => new(false, JsonSerializer.Serialize(new
+        {
+            code, error, completed = 0, failedStep, retry = DesktopResultContract.RetrySafe,
+        }));
+
+        var wait = new DesktopWaitTool(automation);
+        var results = new List<object>();
+        var completed = 0;
+        var delivered = false;
+        foreach (var step in steps)
+        {
+            DesktopMutationLock.ThrowIfCancelledOrUnauthorized(ct);
+            DesktopAction? action = null;
+            ToolResult result;
+            var current = automation.LastObservation?.Find(id);
+            if (current is null || current.IdentityDigest != window.IdentityDigest || !automation.HasPage(current))
+                result = DesktopResultContract.Refuse(DesktopResultContract.StaleRef, "页面窗口已变化");
+            else if (!policy.Allows(current.Label) || isEnabled?.Invoke() == false)
+                result = DesktopResultContract.Refuse(DesktopResultContract.PolicyDenied, "窗口当前不可操作");
+            else if (step.IsWait)
+                result = await wait.WaitForElementAsync(id, step.ElementId, step.Target,
+                    TimeSpan.FromMilliseconds(Math.Clamp(step.TimeoutMs ?? 3000, 50, 5000)), ct).ConfigureAwait(false);
+            else
+                result = await ExecuteStepAsync(step.ToArguments(id), value => action = value, mutation, ct, pageOnly: true)
+                    .ConfigureAwait(false);
+
+            var ok = result.Ok && (step.IsWait || action?.Injection?.Posted == true);
+            delivered |= action?.Injection?.Evidence is DeliveryEvidence.Posted or DeliveryEvidence.Unknown;
+            var contract = action is null ? default : DesktopResultContract.Classify(action);
+            results.Add(new
+            {
+                step = completed + 1, kind = step.Kind, ok,
+                delivery = contract.Delivery, verificationSource = action?.PostVerify?.Source,
+                detail = action is null ? result.Content : result.Content[(result.Content.IndexOf('\n') + 1)..],
+            });
+            if (!ok) break;
+            completed++;
+        }
+
+        var success = completed == steps.Count;
+        return new ToolResult(success, JsonSerializer.Serialize(new
+        {
+            completed, failedStep = success ? null : (int?)(completed + 1),
+            retry = delivered ? DesktopResultContract.RetryUnsafe : DesktopResultContract.RetrySafe, results,
+        }));
+    }
+
+    private async Task<ToolResult> ExecuteStepAsync(DesktopActArguments arguments, Action<DesktopAction>? recordAction,
+        ReleasableMutation mutation, CancellationToken ct, bool pageOnly = false)
+    {
+        if (isEnabled is not null && !isEnabled())
+            return DesktopResultContract.Refuse(DesktopResultContract.PolicyDenied, "桌面能力未启用");
 
         if (!Enum.TryParse<ActionKind>(arguments.Kind, ignoreCase: true, out var kind) || !Enum.IsDefined(kind))
         {
@@ -497,7 +569,8 @@ public sealed class DesktopActTool(
 
         // A control named instead of numbered. Exactly one match is the control; none or several is a refusal
         // that says what there is, because guessing between two "确定" buttons is how the wrong one gets pressed.
-        if (arguments.ElementId is not { Length: > 0 } && arguments.Target is { } wanted)
+        var semantic = arguments.ElementId is not { Length: > 0 } ? arguments.Target : null;
+        if (semantic is { } wanted && arguments.EntityId is not { Length: > 0 })
         {
             var found = ResolveByName(before, arguments.EntityId, wanted);
             if (found.Error is not null)
@@ -610,19 +683,37 @@ public sealed class DesktopActTool(
             return DesktopResultContract.Refuse(DesktopResultContract.PermDenied, $"窗口 '{seenWindow.Label}' 不在允许列表内（设置里的桌面段）");
         }
 
-        // Approval can outlive the lease by minutes. Looking again keeps the guarantee the lease was for —
-        // act only on what was seen — without making a slow human answer a failure. Only this window's UI
-        // Automation tree is re-read: it is the one being acted on, and walking every window costs seconds.
+        // Refresh the window lease on every action. A semantic target needs a current list of candidates,
+        // while an explicit DOM marker can validate the exact node during dispatch.
         DesktopObservation fresh;
-        var reusedElements = false;
+        var directDom = seenElement is not null && DesktopAutomation.IsDomElementOf(seenElement, entityId)
+            && arguments.Offset is null && arguments.ClickCount is null or 1 && arguments.ToElementId is null
+            && kind is ActionKind.LeftClick or ActionKind.Focus or ActionKind.TypeText or ActionKind.KeyPress or ActionKind.ScrollIntoView;
         try
         {
-            fresh = automation.ObserveForAct(
-                entityId,
-                coordinateOnly: arguments.ElementId is not { Length: > 0 },
-                out reusedElements);
+            if (semantic is null && (directDom || pageOnly && kind == ActionKind.KeyPress && seenElement is null)
+                && automation.HasPage(seenWindow))
+            {
+                // The action checks the live node, role and name in the same evaluation that uses it.
+                fresh = automation.Observe(walkWindow: _ => false);
+            }
+            else if (semantic is null && seenElement is null && arguments.ToElementId is null && kind != ActionKind.Media
+                && !automation.HasPage(seenWindow))
+            {
+                fresh = automation.ObserveForAct(entityId, coordinateOnly: true, out var reused);
+                if (!reused) await automation.AddDomElementsAsync(entityId, ct).ConfigureAwait(false);
+            }
+            else
+            {
+                var native = kind == ActionKind.Drag
+                    || seenElement is not null && !DesktopAutomation.IsDomElementOf(seenElement, entityId)
+                    || semantic is not null && !pageOnly && before.Elements.Any(candidate => candidate.WindowId == entityId
+                        && !DesktopAutomation.IsDomElementOf(candidate, entityId) && semantic.Matches(candidate, semantic.Exact));
+                fresh = await automation.ObserveAsync(window => window.Handle.ToString("x") == entityId,
+                    kind == ActionKind.Media, ct, includeNative: native).ConfigureAwait(false);
+            }
         }
-        catch (Exception error)
+        catch (Exception error) when (error is not OperationCanceledException)
         {
             return DesktopResultContract.Refuse(
                 error is TimeoutException ? DesktopResultContract.Timeout : DesktopResultContract.AppUnresponsive,
@@ -634,27 +725,20 @@ public sealed class DesktopActTool(
             return DesktopResultContract.Refuse(DesktopResultContract.StaleRef, stale);
         }
 
-        // The page's own controls, re-read for the same reason the UI Automation tree was: the element the
-        // model named is a marker in a document that may have re-rendered, and a stale marker is reported by
-        // the act rather than resolved to whatever now sits at that index.
-        try
-        {
-            // Nothing to re-read when the controls were carried over: the page's nodes ride along with them.
-            if (!reusedElements || kind == ActionKind.Media && automation.HasPage(fresh.Find(entityId)))
-            {
-                await automation.AddDomElementsAsync(entityId, ct, includeShortcuts: kind == ActionKind.Media).ConfigureAwait(false);
-            }
-        }
-        catch (Exception error) when (error is not OperationCanceledException)
-        {
-            // A browser that stopped answering leaves the previous answer in place, which is what the re-check
-            // above will then refuse against — a stale control, refused rather than clicked.
-        }
-
         var target = fresh.Find(entityId)!;
         if (!policy.Allows(target.Label))
         {
             return DesktopResultContract.Refuse(DesktopResultContract.PermDenied, $"窗口 '{target.Label}' 不在允许列表内");
+        }
+
+        if (semantic is not null)
+        {
+            var match = ResolveByName(fresh, entityId, semantic);
+            if (match.Error is { } error)
+                return DesktopResultContract.Refuse(error.Contains("不止一个", StringComparison.Ordinal)
+                    ? DesktopResultContract.AmbiguousTarget : DesktopResultContract.NotFound, error);
+            seenElement = match.Element!;
+            arguments = arguments with { ElementId = seenElement.ElementId };
         }
 
         // The picture the coordinate comes from is only as fresh as the window's position. A pixel on the
@@ -698,6 +782,10 @@ public sealed class DesktopActTool(
 
         var element = seenElement is null ? null : fresh.FindElement(seenElement.ElementId);
 
+        if (pageOnly && (element is not null && !DesktopAutomation.IsDomElementOf(element, entityId)
+            || !automation.HasPage(target)))
+            return DesktopResultContract.Refuse(DesktopResultContract.NotFound, "批量操作需要页面控件和可用的页面输入通道");
+
         // Two controls that report the same name, role and stable key are indistinguishable by id: the id is
         // an index, and the index now names one of two equally plausible controls. Acting would be a coin
         // flip, so the refusal asks for a coordinate or a narrower observation instead.
@@ -708,7 +796,8 @@ public sealed class DesktopActTool(
                 + "elementId 无法说明是哪一个。改用 x/y 坐标点选，或先用 nameContains / roles / offset 观察后再决定");
         }
 
-        var background = automation.DeliversInBackground(entityId);
+        var background = pageOnly || (element is not null && DesktopAutomation.IsDomElementOf(element, entityId))
+            || automation.DeliversInBackground(entityId);
 
         // Being in front is necessary before SetFocus, not just before typing: focusing a control in a
         // background window can raise that window, and then the keystroke lands in a window the user was not
@@ -783,7 +872,9 @@ public sealed class DesktopActTool(
             arguments = arguments with { ToX = destination.Centre.X, ToY = destination.Centre.Y };
         }
 
-        if (Guard(kind, target, resolved, arguments, background) is { } blocked)
+        var byNode = element is not null && DesktopAutomation.IsDomElementOf(element, entityId)
+            && arguments.Offset is null && arguments.ClickCount is null or 1;
+        if (Guard(kind, target, resolved, arguments, background, byNode) is { } blocked)
         {
             // The refusal names the control that was resolved, when one was: the model's next decision
             // turns on whether it was aiming at that control — snap or named — not at the window overall.
@@ -805,6 +896,7 @@ public sealed class DesktopActTool(
         // would either refuse it for the wrong reason or, worse, pass once the window is tall enough. Scrolling
         // it into view is the action that means "make this reachable", and the control reports the distance.
         if (element is { IsOffscreen: true }
+            && !(byNode && kind is ActionKind.LeftClick or ActionKind.TypeText or ActionKind.KeyPress)
             && kind is not (ActionKind.ScrollIntoView or ActionKind.Focus or ActionKind.Media))
         {
             return new ToolResult(
@@ -838,7 +930,7 @@ public sealed class DesktopActTool(
         var actWatch = System.Diagnostics.Stopwatch.StartNew();
         var action = kind == ActionKind.Media
             ? await automation.ActOnMediaAsync(target, fresh.ObsId, mediaAction, element, policy, mutation.ApproveAsync, ct).ConfigureAwait(false)
-            : await automation.ActAsync(entityId, kind, parameters, ct, fresh.ObsId, policy).ConfigureAwait(false);
+            : await automation.ActAsync(entityId, kind, parameters, ct, fresh.ObsId, policy, pageOnly).ConfigureAwait(false);
         recordAction?.Invoke(action);
         actWatch.Stop();
 
@@ -1060,7 +1152,7 @@ public sealed class DesktopActTool(
     /// A missing point is refused rather than defaulted: the fields arrive from a model, and "no coordinates"
     /// silently becoming (0,0) is a click in the corner of the screen that nobody asked for.
     /// </remarks>
-    public static string? Guard(ActionKind kind, UiEntity target, (int X, int Y)? point, DesktopActArguments arguments, bool background = false) => kind switch
+    public static string? Guard(ActionKind kind, UiEntity target, (int X, int Y)? point, DesktopActArguments arguments, bool background = false, bool byNode = false) => kind switch
     {
         // A minimized window's rect is a 160×28 stub at -32000,-32000, so a point "inside" it passes every
         // containment check and still lands in the void. Focus first — that also restores it.
@@ -1084,7 +1176,7 @@ public sealed class DesktopActTool(
 
         ActionKind.MovePointer or ActionKind.LeftClick or ActionKind.RightClick or ActionKind.Scroll
             or ActionKind.DoubleClick
-            when !target.Rect.Contains(point!.Value.X, point.Value.Y) =>
+            when !(byNode && kind == ActionKind.LeftClick) && !target.Rect.Contains(point!.Value.X, point.Value.Y) =>
             $"({point!.Value.X},{point.Value.Y}) 不在 '{target.Label}' 的矩形内：坐标是屏幕坐标，会点到别处",
 
         ActionKind.Drag when !target.Rect.Contains(point!.Value.X, point.Value.Y)
@@ -1299,23 +1391,14 @@ public sealed class DesktopActTool(
     /// </summary>
     internal static (UiElement? Element, string? Error) ResolveByName(DesktopObservation observation, string? entityId, ElementTarget wanted)
     {
-        if (wanted.Name is not { Length: > 0 } name)
-        {
-            return (null, "target 需要 name（控件的名字）");
-        }
+        if (string.IsNullOrWhiteSpace(wanted.Name) && string.IsNullOrWhiteSpace(wanted.Text))
+            return (null, "target 需要 name 或 text（控件的名字或可见文本）");
 
-        bool Role(UiElement element) =>
-            wanted.Role is not { Length: > 0 } role || string.Equals(role, element.Role, StringComparison.OrdinalIgnoreCase);
-
-        var pool = observation.Elements
-            .Where(element => entityId is not { Length: > 0 } || element.WindowId == entityId)
-            .Where(Role)
-            .ToList();
-
-        var exact = pool.Where(element => string.Equals(element.Name, name, StringComparison.OrdinalIgnoreCase)).ToList();
-        var matches = exact.Count > 0
-            ? exact
-            : pool.Where(element => (element.Name ?? string.Empty).Contains(name, StringComparison.OrdinalIgnoreCase)).ToList();
+        var name = string.IsNullOrWhiteSpace(wanted.Name) ? wanted.Text : wanted.Name;
+        var pool = observation.Elements.Where(element => entityId is not { Length: > 0 } || element.WindowId == entityId);
+        var matches = pool.Where(element => wanted.Matches(element, exact: true)).ToList();
+        if (matches.Count == 0 && !wanted.Exact)
+            matches = pool.Where(element => wanted.Matches(element, exact: false)).ToList();
 
         if (matches.Count == 1)
         {
@@ -1393,9 +1476,9 @@ public sealed class DesktopActTool(
 
         var verified = action.PostVerify?.Decision switch
         {
-            VerifyDecision.AnyChange when action.PostVerify.Source == "uia.state" => "校验：目标控件状态已变化",
+            VerifyDecision.AnyChange when action.PostVerify.Source is "uia.state" or "dom.state" => "校验：目标控件状态已变化",
             VerifyDecision.AnyChange => "校验：画面已变化",
-            VerifyDecision.NoChange when action.PostVerify.Source == "uia.state" => "校验：目标控件状态无变化（效果未被确认）",
+            VerifyDecision.NoChange when action.PostVerify.Source is "uia.state" or "dom.state" => "校验：目标控件状态无变化（效果未被确认）",
             VerifyDecision.NoChange => action.PostVerify?.IntersectedAreaRatio > 0
                 ? "校验：画面变化未达到目标区域的判定阈值（效果未被确认）"
                 : "校验：画面无变化（效果未被确认）",
@@ -1431,8 +1514,60 @@ public sealed class DesktopActTool(
         string? Feedback = null,
         string? ToElementId = null,
         ElementTarget? Target = null,
-        string? MediaAction = null);
+        string? MediaAction = null,
+        IReadOnlyList<BrowserStep>? Steps = null)
+    {
+        public static int? BatchCost(string argumentsJson)
+        {
+            var request = Json.Deserialize<DesktopActArguments>(argumentsJson);
+            return request is { IsBatch: true, EntityId: { Length: > 0 } id, Steps: { Count: > 0 } steps }
+                && steps.All(step => step is not null && step.ValidFor(id))
+                ? steps.Count(step => !step.IsWait) : null;
+        }
+
+        internal bool IsBatch => string.Equals(Kind, "Batch", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public sealed record BrowserStep(string? Kind, string? ElementId, ElementTarget? Target, string? Text,
+        ushort? VirtualKey, IReadOnlyList<string>? Modifiers, int? TimeoutMs)
+    {
+        internal bool IsWait => string.Equals(Kind, "Wait", StringComparison.OrdinalIgnoreCase);
+        internal bool ValidFor(string entityId)
+        {
+            var prefix = entityId + "#cdp:";
+            if (ElementId is not null && (!ElementId.StartsWith(prefix, StringComparison.Ordinal) || ElementId.Length == prefix.Length))
+                return false;
+            if (Target is not null && string.IsNullOrWhiteSpace(Target.Name) && string.IsNullOrWhiteSpace(Target.Text))
+                return false;
+            if (UnknownModifiers(Modifiers).Count != 0) return false;
+            var named = ElementId is not null || Target is not null;
+            if (IsWait) return named;
+            if (!Enum.TryParse<ActionKind>(Kind, true, out var kind)) return false;
+            return kind switch
+            {
+                ActionKind.KeyPress => VirtualKey is { } key && CdpInput.KeyOf(key) is not null,
+                ActionKind.TypeText => named && !string.IsNullOrEmpty(Text),
+                ActionKind.Focus or ActionKind.LeftClick or ActionKind.ScrollIntoView => named,
+                _ => false,
+            };
+        }
+
+        internal DesktopActArguments ToArguments(string id) => new(id, ElementId, Kind, null, null, null, null,
+            VirtualKey, Text, null, Modifiers, Target: Target, Feedback: "off");
+    }
 
     /// <summary>A control named by what it is called rather than by an id, for a model that remembers a button's name better than its number.</summary>
-    public sealed record ElementTarget(string? Name, string? Role);
+    public sealed record ElementTarget(string? Name, string? Role, string? Text = null, bool Exact = false)
+    {
+        internal bool Matches(UiElement element, bool exact)
+        {
+            static bool Match(string? value, string? term, bool full) => string.IsNullOrWhiteSpace(term)
+                || (full ? string.Equals(value, term, StringComparison.OrdinalIgnoreCase)
+                    : value?.Contains(term, StringComparison.OrdinalIgnoreCase) == true);
+
+            return (Match(element.Role, Role, true) || Match(element.DomRole, Role, true))
+                && Match(element.Name, Name, exact)
+                && Match(element.Text ?? (element.DomRole is null ? element.Name : null), Text, exact);
+        }
+    }
 }

@@ -195,6 +195,10 @@ public static class DesktopEndpoints
             try
             {
                 var result = await tool.InvokeLocalAsync(request, ct).ConfigureAwait(false);
+                if (string.Equals(request.Kind, "Batch", StringComparison.OrdinalIgnoreCase))
+                {
+                    return Results.Content(result.Result.Content, "application/json", statusCode: result.Result.Ok ? 200 : 400);
+                }
                 action = result.Action;
                 if (action is null)
                 {

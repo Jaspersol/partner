@@ -51,6 +51,7 @@ public static class AgentPrompts
         + "按需用 includeShortcuts=true 查询指定窗口的公开快捷键，执行前核对绑定、作用域和焦点。\n"
         + "- 明确指定的按键、文字或点击位置按要求执行。只指定结果时，优先使用支持该目标的工具动作；"
         + "自行选择时，依次考虑可用的应用快捷键、同应用同动作的已验证方法、官方 API、UIA、CDP/DOM、受支持的窗口消息、已配置的虚拟 HID、前台输入。\n"
+        + "- 浏览器页面优先用 DOM 控件。动态控件用 target 的 name 或 text 和可选 role 定位。同一页面的连续操作可用 desktop_act kind=Batch、entityId 和 steps，异步出现的控件用 Wait 步骤或 desktop_wait kind=element 等待。批次中断时核对 completed 和 failedStep，避免重放已投递步骤。\n"
         + "- 用明确的 elementId 操作控件。视觉核实先看动作附图，按需截目标窗口，优先后台采集。按图点击使用同一张图的 px/py 和 mediaId。\n"
         + "- 每个目标有一项相关证据即可继续。只要求执行指定输入时，完整投递的回执即可验收。要求应用结果时，接受能表明目标已达成的应用回执、界面状态或附图。"
         + "当前状态已满足也算完成。最后一步完成就单独调用 task_report，引用已有证据。\n"

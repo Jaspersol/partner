@@ -104,10 +104,18 @@ public sealed class TaskLeaseStore
                 return (false, "任务租约的步数已用完", 0);
             }
 
-            if (!lease.Kinds.Contains(kind))
+            var cost = 1;
+            if (string.Equals(kind, "Batch", StringComparison.OrdinalIgnoreCase))
+            {
+                if (Partner.Desktop.Tools.DesktopActTool.DesktopActArguments.BatchCost(argumentsJson) is not { } steps)
+                    return (false, "批量动作参数无效", lease.RemainingSteps);
+                cost = steps;
+                if (cost > lease.RemainingSteps) return (false, "任务租约剩余步数不足", lease.RemainingSteps);
+            }
+            else if (!lease.Kinds.Contains(kind))
                 return (false, $"'{kind}' 不在本租约允许的动作里", lease.RemainingSteps);
 
-            var remaining = lease.RemainingSteps - 1;
+            var remaining = lease.RemainingSteps - cost;
             _leases[entityId] = (lease with { RemainingSteps = remaining }, entry.IsStillAuthorized);
 
             return (true, remaining > 0

@@ -30,6 +30,20 @@ public static class SystemShortcutGuard
         // Parse with the same options the tool itself uses: System.Text.Json's default is case-sensitive, so
         // {"Kind":"KeyPress","VirtualKey":82} would pass this guard and still execute as Win+R.
         var arguments = Json.Deserialize<DesktopActTool.DesktopActArguments>(argumentsJson);
+        if (arguments is { IsBatch: true, Steps: { } steps })
+        {
+            foreach (var step in steps)
+            {
+                if (step is not null && DescribeBlocked(step.ToArguments(arguments.EntityId ?? string.Empty)) is { } reason)
+                    return reason;
+            }
+            return null;
+        }
+        return DescribeBlocked(arguments);
+    }
+
+    private static string? DescribeBlocked(DesktopActTool.DesktopActArguments? arguments)
+    {
         if (arguments?.Kind is not { Length: > 0 } kindName
             || !Enum.TryParse<ActionKind>(kindName, ignoreCase: true, out var kind)
             || kind != ActionKind.KeyPress

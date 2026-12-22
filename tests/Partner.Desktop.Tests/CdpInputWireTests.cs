@@ -331,6 +331,66 @@ public sealed class CdpInputWireTests
     }
 
     [Fact]
+    public async Task Explicit_dom_steps_skip_native_and_page_walks_and_stop_after_a_stale_marker()
+    {
+        using var window = new DesktopLiveInteractionTests.ButtonWindow(title: "stand-in", topMost: false,
+            showWithoutActivation: true, buttonText: "Play");
+        var reads = 0;
+        var calls = 0;
+        var walks = 0;
+        await using var target = new FakeDebugTarget(evaluate: expression =>
+        {
+            if (expression.Contains("el.click()", StringComparison.Ordinal))
+                return new { ok = ++calls == 1, changed = true };
+            reads++;
+            if (reads > 1) return new { documentId = "page", elements = Array.Empty<object>() };
+            return new { documentId = "page", elements = new[]
+            {
+                new { marker = "page-1", role = "button", name = "Send", x = 12, y = 12, width = 20, height = 20 },
+            } };
+        });
+        var registry = new CdpRegistry();
+        registry.Register(Environment.ProcessId, target.Port);
+        var native = Assert.Single(WindowEnumerator.List(), candidate => candidate.Handle == window.Handle);
+        using var desktop = new DesktopAutomation(cdp: new CdpDomSource(), cdpPorts: registry,
+            inputMode: () => InputMode.Background, windows: () => [native], walk: (_, _) =>
+            {
+                walks++;
+                return ([], [], WalkStopReason.None);
+            });
+        var observed = await new DesktopObserveTool(desktop, DesktopToolPolicy.Any).InvokeAsync(
+            $$"""{"entityId":"{{window.Handle:x}}"}""");
+        Assert.True(observed.Ok, observed.Content);
+        var element = Assert.Single(desktop.LastObservation!.Elements);
+        var tool = new DesktopActTool(desktop, DesktopToolPolicy.Any, null!, supportsImages: false);
+        var invalid = await tool.InvokeAsync($$"""
+            {"entityId":"{{element.WindowId}}","kind":"Batch","steps":[
+              {"kind":"LeftClick","elementId":"{{element.ElementId}}"},
+              {"kind":"KeyPress","virtualKey":65535}
+            ]}
+            """);
+        Assert.False(invalid.Ok);
+        using var rejected = JsonDocument.Parse(invalid.Content);
+        Assert.Equal(2, rejected.RootElement.GetProperty("failedStep").GetInt32());
+        Assert.Equal(0, calls);
+        var batch = await tool.InvokeAsync(JsonSerializer.Serialize(new
+        {
+            entityId = element.WindowId, kind = "Batch",
+            steps = Enumerable.Repeat(new { kind = "LeftClick", elementId = element.ElementId }, 3),
+        }));
+        Assert.False(batch.Ok);
+        using var report = JsonDocument.Parse(batch.Content);
+        Assert.Equal(1, report.RootElement.GetProperty("completed").GetInt32());
+        Assert.Equal(2, report.RootElement.GetProperty("failedStep").GetInt32());
+        Assert.Equal("unsafe", report.RootElement.GetProperty("retry").GetString());
+        Assert.Equal(1, reads);
+        Assert.Equal(2, calls);
+        Assert.Equal(0, walks);
+        Assert.Empty((await desktop.ObserveAsync()).Elements);
+        Assert.Equal(1, walks);
+    }
+
+    [Fact]
     public async Task A_named_uia_media_control_is_invoked_once_and_verified_against_its_observed_page()
     {
         const string documentId = "00000000000000000000000000000001";

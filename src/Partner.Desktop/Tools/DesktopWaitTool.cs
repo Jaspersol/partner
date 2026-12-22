@@ -38,14 +38,15 @@ public sealed class DesktopWaitTool(DesktopAutomation automation) : ITool
 
     public ToolSpec Spec { get; } = new(
         "desktop_wait",
-        "等待桌面上的一个条件，最多 5 秒：控件出现（kind=element，entityId + elementId）、窗口出现或消失在列表里"
+        "等待桌面上的一个条件，最多 5 秒：控件出现（kind=element，entityId + elementId 或 target）、窗口出现或消失在列表里"
         + "（kind=window，titleContains）、画面停止变化（kind=stillFrame，entityId；两帧哈希相同才算稳）。"
         + "只读。核实动作结果时等待与目标直接相关的控件或窗口。stillFrame 仅用于需要画面稳定的操作，无法确认应用动作的结果。",
         """
         {"type":"object","properties":{
           "kind":{"type":"string","enum":["element","window","stillFrame"]},
           "entityId":{"type":"string","description":"窗口 id（element/stillFrame 必需；来自 desktop_observe）"},
-          "elementId":{"type":"string","description":"要等的控件 id（element 时必需）"},
+          "elementId":{"type":"string","description":"要等的控件 id"},
+          "target":{"type":"object","properties":{"name":{"type":"string"},"role":{"type":"string"},"text":{"type":"string"},"exact":{"type":"boolean"}},"description":"等到指定名字或可见文本的控件出现，可用 role 缩小范围"},
           "titleContains":{"type":"string","description":"要等的窗口标题包含的词（window 时必需）"},
           "timeoutMs":{"type":"integer","description":"最长等待毫秒数，默认 3000，硬顶 5000"},
           "stableRounds":{"type":"integer","enum":[1,2],"description":"stillFrame 需要连续多少份相同帧才算稳定，默认 2；1 = 只要一帧（更快但更容易误判）"}
@@ -64,7 +65,7 @@ public sealed class DesktopWaitTool(DesktopAutomation automation) : ITool
 
         return arguments.Kind switch
         {
-            "element" => await WaitForElement(arguments, timeout, ct).ConfigureAwait(false),
+            "element" => await WaitForElementAsync(arguments.EntityId, arguments.ElementId, arguments.Target, timeout, ct).ConfigureAwait(false),
             "window" => await WaitForWindowAsync(arguments, timeout, ct).ConfigureAwait(false),
             "stillFrame" => await WaitForStill(arguments, arguments.StableRounds is 1 ? 1 : 2, timeout, ct).ConfigureAwait(false),
             _ => new ToolResult(false, $"未知 kind '{arguments.Kind}'；可用：element / window / stillFrame"),
@@ -76,18 +77,15 @@ public sealed class DesktopWaitTool(DesktopAutomation automation) : ITool
     /// poll — the same aimed walk the act path uses — and the successful answer carries a fresh
     /// observation, so the elementIds the model holds next are current, not the stale batch it waited on.
     /// </summary>
-    private async Task<ToolResult> WaitForElement(WaitArguments arguments, TimeSpan timeout, CancellationToken ct)
+    internal async Task<ToolResult> WaitForElementAsync(string? entityId, string? elementId,
+        DesktopActTool.ElementTarget? target, TimeSpan timeout, CancellationToken ct)
     {
-        if (arguments.EntityId is not { Length: > 0 } entityId)
-        {
+        if (string.IsNullOrWhiteSpace(entityId))
             return new ToolResult(false, "element 需要 entityId（等哪个窗口里的控件）");
-        }
+        if (string.IsNullOrWhiteSpace(elementId) && string.IsNullOrWhiteSpace(target?.Name) && string.IsNullOrWhiteSpace(target?.Text))
+            return new ToolResult(false, "element 需要 elementId 或 target.name / target.text");
 
-        if (arguments.ElementId is not { Length: > 0 } elementId)
-        {
-            return new ToolResult(false, "element 需要 elementId（等哪个控件：来自 desktop_observe）");
-        }
-
+        if (!string.IsNullOrWhiteSpace(elementId)) target = null;
         var seenEntity = automation.LastObservation?.Find(entityId);
         if (seenEntity is null)
         {
@@ -96,6 +94,26 @@ public sealed class DesktopWaitTool(DesktopAutomation automation) : ITool
 
         var startActivity = Environment.TickCount64;
         var deadline = startActivity + (long)timeout.TotalMilliseconds;
+        bool Matches(UiElement candidate) => candidate.WindowId == entityId && (target is null
+            ? candidate.ElementId == elementId : target.Matches(candidate, target.Exact));
+        UiElement? Resolve(DesktopObservation observation) => target is null ? observation.FindElement(elementId!)
+            : DesktopActTool.ResolveByName(observation, entityId, target).Element;
+        if (automation.HasPage(seenEntity) && (target is not null || elementId!.Contains("#cdp:", StringComparison.Ordinal)))
+        {
+            var waitText = string.IsNullOrWhiteSpace(target?.Name) && string.IsNullOrWhiteSpace(target?.Role)
+                ? target?.Text : null;
+            var observation = await automation.WaitForPageElementAsync(seenEntity, Matches, timeout, ct, waitText, target?.Exact == true)
+                .ConfigureAwait(false);
+            if (observation is null) return new ToolResult(false, $"等待 {timeout.TotalMilliseconds:0}ms 后页面控件仍未出现");
+            if (Resolve(observation) is not { } hit)
+            {
+                if (waitText is not null && !observation.Elements.Any(Matches))
+                    return new ToolResult(true, $"页面文字已出现：'{waitText}'，等待 {Environment.TickCount64 - startActivity}ms。");
+                return new ToolResult(false, "符合条件的页面控件不止一个，请缩小范围");
+            }
+            return new ToolResult(true, $"控件已出现：'{hit.Name}' [{hit.Role}] elementId {hit.ElementId}，等待 {Environment.TickCount64 - startActivity}ms。");
+        }
+
         var pause = ElementPollInterval;
         while (true)
         {
@@ -104,7 +122,7 @@ public sealed class DesktopWaitTool(DesktopAutomation automation) : ITool
             bool appeared;
             try
             {
-                appeared = automation.ProbeElements(entityId).Any(candidate => candidate.ElementId == elementId);
+                appeared = automation.ProbeElements(entityId).Any(Matches);
             }
             catch (Exception error)
             {
@@ -132,7 +150,7 @@ public sealed class DesktopWaitTool(DesktopAutomation automation) : ITool
                 return new ToolResult(false, $"重新观察失败：{error.Message}");
             }
 
-            if (fresh.FindElement(elementId) is { } found)
+            if (Resolve(fresh) is { } found && found.WindowId == entityId)
             {
                 return new ToolResult(
                     true,
@@ -146,7 +164,7 @@ public sealed class DesktopWaitTool(DesktopAutomation automation) : ITool
             {
                 var there = fresh.Elements.Where(candidate => candidate.WindowId == entityId);
                 return new ToolResult(false,
-                    $"等待 {timeout.TotalMilliseconds:0}ms 后 '{elementId}' 仍不在这个窗口的控件里（现在有 {there.Count()} 个）。"
+                    $"等待 {timeout.TotalMilliseconds:0}ms 后 '{elementId ?? target?.Name ?? target?.Text}' 仍不在这个窗口的控件里（现在有 {there.Count()} 个）。"
                     + "不是还没渲染，就是要等的 id 属于上一轮观察（id 是每次观察的新编号，重新 desktop_observe 拿新的）。");
             }
 
@@ -239,5 +257,5 @@ public sealed class DesktopWaitTool(DesktopAutomation automation) : ITool
     }
 
     /// <summary>What the model asked for.</summary>
-    private sealed record WaitArguments(string? Kind, string? EntityId, string? ElementId, string? TitleContains, int? TimeoutMs, int? StableRounds);
+    private sealed record WaitArguments(string? Kind, string? EntityId, string? ElementId, string? TitleContains, int? TimeoutMs, int? StableRounds, DesktopActTool.ElementTarget? Target = null);
 }

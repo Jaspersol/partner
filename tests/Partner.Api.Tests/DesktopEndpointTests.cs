@@ -677,6 +677,24 @@ public sealed partial class ViewEndpointsTests
     }
 
     [Fact]
+    public void Batch_spends_one_step_per_action_and_excludes_waits()
+    {
+        const string batch = """
+            {"entityId":"ff","kind":"Batch","steps":[
+              {"kind":"LeftClick","elementId":"ff#cdp:a"},
+              {"kind":"Wait","target":{"name":"Search"}},
+              {"kind":"KeyPress","virtualKey":13}
+            ]}
+            """;
+        var store = new TaskLeaseStore();
+        store.Grant("ff", batch, steps: 3);
+        Assert.Equal(1, store.Consume("ff", "Batch", batch).Remaining);
+        Assert.False(store.Consume("ff", "Batch", batch).Allowed);
+        Assert.False(store.Consume("ff", "Batch", "{invalid}").Allowed);
+        Assert.Equal(1, Assert.Single(store.Snapshot()).RemainingSteps);
+    }
+
+    [Fact]
     public async Task A_system_shortcut_asks_even_inside_a_task_lease_and_does_not_spend_it()
     {
         // A lease is "continue working in this window". Win+R opens a run dialog, which is not that window;
@@ -698,6 +716,10 @@ public sealed partial class ViewEndpointsTests
             Assert.Equal(
                 Partner.Core.Agent.Tools.ToolDecision.Ask,
                 governance.Decide("desktop_act", shortcut).Decision);
+
+            Assert.Equal(ToolDecision.Ask, governance.Decide("desktop_act", """
+                {"entityId":"ff","kind":"Batch","steps":[{"kind":"KeyPress","virtualKey":82,"modifiers":["win"]}]}
+                """).Decision);
 
             // The refused-then-approved shortcut did not spend a step: the grant is still whole.
             Assert.Equal(
