@@ -41,6 +41,11 @@ public sealed partial class SubAgentHost
                 BaseSystemPrompt = AgentRouting.SubAgentPrompt(agent, settings),
                 // The settings number, when there is one, is the budget for every family of tools this agent holds.
                 MaxSteps = agent.MaxSteps ?? new AgentTurnOptions().MaxSteps,
+                // Desktop tools share one mutable screen state. Keep their calls serial so model-level
+                // parallel dispatch does not merely queue behind the desktop mutation lock.
+                MaxParallelToolCalls = agent.Scenario == AgentScenarios.Desktop
+                    ? 1
+                    : new AgentTurnOptions().MaxParallelToolCalls,
                 ToolStepBudgets = agent.MaxSteps is { } steps
                     ? new Dictionary<string, int>(StringComparer.Ordinal)
                     : new AgentTurnOptions().ToolStepBudgets,

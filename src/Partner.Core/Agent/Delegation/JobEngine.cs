@@ -57,6 +57,7 @@ public sealed partial class JobEngine(
         var allKinds = new Dictionary<string, Dictionary<string, int>>(StringComparer.Ordinal);
         var fileResults = new List<string>();
         var feedback = (string?)null;
+        var desktopVerificationPending = false;
         var started = 0;
 
         using var deadline = new CancellationTokenSource();
@@ -118,7 +119,8 @@ public sealed partial class JobEngine(
                 return Failed(JobCategories.Timeout, $"一轮超过 {runner.TurnTimeout.TotalSeconds:0} 秒未结束", "一轮超时");
             }
 
-            var facts = await ReadRoundAsync(before, ct).ConfigureAwait(false);
+            var facts = await ReadRoundAsync(before, ct, desktopVerificationPending).ConfigureAwait(false);
+            desktopVerificationPending = facts.DesktopVerificationPending;
             fileResults.AddRange(facts.FileResults);
             foreach (var (name, count) in facts.Calls)
             {
@@ -135,7 +137,9 @@ public sealed partial class JobEngine(
             }
 
             var reported = report.Latest;
-            if (reported is { Success: true } && facts.Terminal is null)
+            if (reported is { Success: true }
+                && facts.Terminal is null
+                && !facts.DesktopVerificationPending)
             {
                 var done = new RoundRecord(round, true, "成功", string.Empty, facts.Actions);
                 history.Add(done);
@@ -146,6 +150,13 @@ public sealed partial class JobEngine(
             }
 
             var lastError = reported?.Error ?? facts.LastFailure ?? string.Empty;
+            if (facts.DesktopVerificationPending)
+            {
+                const string verificationHint = "桌面动作已投递，但效果尚未确认；下一轮先观察目标状态，不要重复投递";
+                lastError = string.IsNullOrWhiteSpace(lastError)
+                    ? verificationHint
+                    : $"{lastError}；{verificationHint}";
+            }
             var reason = Reason(reported, turn, facts);
             var record = new RoundRecord(round, false, reason, Truncate(lastError), facts.Actions);
             history.Add(record);
@@ -225,6 +236,11 @@ public sealed partial class JobEngine(
         if (reported is { Success: false })
         {
             return reported.Retryable ? $"汇报失败：{reported.Summary}" : $"汇报做不成：{reported.Summary}";
+        }
+
+        if (facts.DesktopVerificationPending)
+        {
+            return "桌面动作已投递，但效果未确认";
         }
 
         if (facts.StepLimit)

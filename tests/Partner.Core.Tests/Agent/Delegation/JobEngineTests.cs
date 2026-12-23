@@ -65,6 +65,16 @@ public sealed class JobEngineTests : IAsyncLifetime
         var tools = new InMemoryToolRegistry();
         tools.Register(report);
         tools.Register(new FakeTool("act", (args, _) => Task.FromResult(act?.Invoke(args) ?? new ToolResult(true, "ok"))));
+        tools.Register(new FakeTool("desktop_act", (args, _) =>
+        {
+            var result = act?.Invoke(args)
+                ?? (args.Contains("Batch", StringComparison.Ordinal)
+                    ? new ToolResult(true, "{\"completed\":1,\"results\":[{\"delivery\":\"posted_unverified\"}]}")
+                    : new ToolResult(true, "{\"code\":\"OK\",\"delivery\":\"posted_unverified\",\"retry\":\"unsafe\"}"));
+            return Task.FromResult(result);
+        }));
+        tools.Register(new FakeTool("desktop_observe"));
+        tools.Register(new FakeTool("desktop_wait"));
         tools.Register(new FileReadTool(new FileAccessPolicy([_dir])));
         tools.Register((ITool?)writer ?? new FakeTool("file_write", (args, _) => Task.FromResult(act?.Invoke(args) ?? new ToolResult(true, "created"))));
         tools.Register(new FakeTool("asked"));
@@ -74,7 +84,7 @@ public sealed class JobEngineTests : IAsyncLifetime
             session,
             llm,
             tools,
-            governance ?? new AllowListGovernance(new[] { TaskReportTool.ToolName, "act", "file_write", "file_read" }, ask: new[] { "asked" }),
+            governance ?? new AllowListGovernance(new[] { TaskReportTool.ToolName, "act", "desktop_act", "desktop_observe", "desktop_wait", "file_write", "file_read" }, ask: new[] { "asked" }),
             approval ?? new DenyAllApprovalHandler(),
             new HookRegistry(),
             options: options ?? new AgentTurnOptions { SessionId = "job-test" });
@@ -120,6 +130,93 @@ public sealed class JobEngineTests : IAsyncLifetime
         Assert.True(outcome.Completed);
         Assert.Equal(1, outcome.Rounds);
         Assert.Equal(1, llm.Remaining);
+    }
+
+    [Fact]
+    public async Task An_unverified_desktop_action_requires_a_read_only_recheck_before_success()
+    {
+        var llm = new ScriptedLlmClient([
+            Call("act", "desktop_act"),
+            Succeed("first-report"),
+            Call("observe", "desktop_observe"),
+            Succeed("verified-report"),
+        ]);
+        var (engine, _, _) = Build(llm);
+
+        var outcome = await engine.RunAsync(Spec(rounds: 2), CancellationToken.None);
+
+        Assert.True(outcome.Completed);
+        Assert.Equal(2, outcome.Rounds);
+        Assert.Equal("搞定", outcome.Summary);
+    }
+
+    [Fact]
+    public async Task An_unverified_action_inside_a_batch_requires_a_read_only_recheck()
+    {
+        var llm = new ScriptedLlmClient([
+            Call("batch", "desktop_act", "{\"kind\":\"Batch\"}"),
+            Succeed("first-report"),
+            Call("observe", "desktop_observe"),
+            Succeed("verified-report"),
+        ]);
+        var (engine, _, _) = Build(llm);
+
+        var outcome = await engine.RunAsync(Spec(rounds: 2), CancellationToken.None);
+
+        Assert.True(outcome.Completed);
+        Assert.Equal(2, outcome.Rounds);
+    }
+
+    [Fact]
+    public async Task A_successful_wait_after_a_batch_action_can_complete_the_same_round()
+    {
+        var llm = new ScriptedLlmClient([
+            Call("batch", "desktop_act", "{\"kind\":\"Batch\"}"),
+            Succeed("verified-report"),
+        ]);
+        var (engine, _, _) = Build(llm, act: _ => new ToolResult(true,
+            "{\"completed\":2,\"results\":["
+            + "{\"step\":1,\"kind\":\"LeftClick\",\"delivery\":\"posted_unverified\",\"ok\":true},"
+            + "{\"step\":2,\"kind\":\"Wait\",\"ok\":true}]}"));
+
+        var outcome = await engine.RunAsync(Spec(rounds: 2), CancellationToken.None);
+
+        Assert.True(outcome.Completed);
+        Assert.Equal(1, outcome.Rounds);
+    }
+
+    [Fact]
+    public async Task A_targeted_wait_can_clear_an_unverified_action()
+    {
+        var llm = new ScriptedLlmClient([
+            Call("act", "desktop_act"),
+            Call("wait", "desktop_wait", "{\"kind\":\"element\"}"),
+            Succeed("verified-report"),
+        ]);
+        var (engine, _, _) = Build(llm);
+
+        var outcome = await engine.RunAsync(Spec(rounds: 2), CancellationToken.None);
+
+        Assert.True(outcome.Completed);
+        Assert.Equal(1, outcome.Rounds);
+    }
+
+    [Fact]
+    public async Task A_still_frame_wait_does_not_clear_an_unverified_action()
+    {
+        var llm = new ScriptedLlmClient([
+            Call("act", "desktop_act"),
+            Call("still", "desktop_wait", "{\"kind\":\"stillFrame\"}"),
+            Succeed("first-report"),
+            Call("observe", "desktop_observe"),
+            Succeed("verified-report"),
+        ]);
+        var (engine, _, _) = Build(llm);
+
+        var outcome = await engine.RunAsync(Spec(rounds: 2), CancellationToken.None);
+
+        Assert.True(outcome.Completed);
+        Assert.Equal(2, outcome.Rounds);
     }
 
     [Fact]

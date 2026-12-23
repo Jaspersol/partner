@@ -19,9 +19,10 @@ public sealed partial class JobEngine
         string? LastFailure,
         string? Terminal,
         bool StepLimit,
+        bool DesktopVerificationPending,
         IReadOnlyList<string> FileResults);
 
-    private async Task<RoundFacts> ReadRoundAsync(long before, CancellationToken ct)
+    private async Task<RoundFacts> ReadRoundAsync(long before, CancellationToken ct, bool desktopVerificationPending)
     {
         var calls = new Dictionary<string, int>(StringComparer.Ordinal);
         var kinds = new Dictionary<string, Dictionary<string, int>>(StringComparer.Ordinal);
@@ -35,6 +36,7 @@ public sealed partial class JobEngine
         var events = new List<SessionEvent>();
         var callCounts = new Dictionary<string, int>(StringComparer.Ordinal);
         var resultCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+        var desktopKinds = new Dictionary<string, string?>(StringComparer.Ordinal);
 
         await foreach (var logged in session.ReadAsync(before + 1, 100_000, ct).ConfigureAwait(false))
         {
@@ -55,6 +57,11 @@ public sealed partial class JobEngine
             {
                 case SessionEventKind.ToolCall when logged.Meta is not null && logged.Meta.TryGetValue("name", out var name):
                     calls[name] = calls.GetValueOrDefault(name) + 1;
+                    if (name is "desktop_act" or "desktop_wait"
+                        && logged.Meta.GetValueOrDefault("id") is { Length: > 0 } desktopCallId)
+                    {
+                        desktopKinds[desktopCallId] = KindOf(logged.Meta.GetValueOrDefault("args"));
+                    }
                     if (name is "file_list" or "file_read" or "file_write" or "file_edit")
                     {
                         var callId = logged.Meta.GetValueOrDefault("id");
@@ -113,6 +120,19 @@ public sealed partial class JobEngine
                     break;
 
                 case SessionEventKind.ToolResult when logged.Meta is not null
+                    && logged.Meta.GetValueOrDefault("name") is "desktop_act" or "desktop_wait" or "desktop_observe" or "desktop_screenshot":
+                    UpdateDesktopVerification(
+                        logged,
+                        ref desktopVerificationPending,
+                        desktopKinds.GetValueOrDefault(logged.Meta.GetValueOrDefault("id") ?? string.Empty));
+                    if (logged.Meta.GetValueOrDefault("ok") == "false")
+                    {
+                        lastFailure = logged.Body;
+                        terminal = Stronger(terminal, TerminalOf(logged.Body));
+                    }
+                    break;
+
+                case SessionEventKind.ToolResult when logged.Meta is not null
                     && logged.Meta.TryGetValue("ok", out var ok) && ok == "false"
                     && logged.Meta.GetValueOrDefault("name") is not ("file_write" or "file_edit"):
                     lastFailure = logged.Body;
@@ -142,8 +162,84 @@ public sealed partial class JobEngine
         }
 
         return new RoundFacts(
-            Describe(calls, kinds), calls, kinds, lastFailure is null ? null : Truncate(lastFailure), terminal, stepLimit, fileResults);
+            Describe(calls, kinds), calls, kinds, lastFailure is null ? null : Truncate(lastFailure), terminal, stepLimit,
+            desktopVerificationPending, fileResults);
     }
+
+    private static void UpdateDesktopVerification(SessionEvent logged, ref bool pending, string? toolKind)
+    {
+        var name = logged.Meta?.GetValueOrDefault("name");
+        if (name == "desktop_act")
+        {
+            var batchReview = AnalyzeBatchReview(logged.Body);
+            if (batchReview.Unverified)
+            {
+                pending = true;
+            }
+            else if (batchReview.Rechecked)
+            {
+                pending = false;
+            }
+
+            return;
+        }
+
+        var isRelevantWait = name != "desktop_wait"
+            || toolKind is "element" or "window";
+        if (pending && isRelevantWait && logged.Meta?.GetValueOrDefault("ok") == "true")
+        {
+            pending = false;
+        }
+    }
+
+    private static (bool Unverified, bool Rechecked) AnalyzeBatchReview(string body)
+    {
+        var line = body.Split('\n', 2)[0].Trim();
+        try
+        {
+            using var document = JsonDocument.Parse(line);
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                return (false, false);
+            }
+
+            if (IsUnverifiedDelivery(root))
+            {
+                return (true, false);
+            }
+
+            if (!root.TryGetProperty("results", out var results) || results.ValueKind != JsonValueKind.Array)
+            {
+                return (false, false);
+            }
+
+            var entries = results.EnumerateArray().ToList();
+            var lastUnverified = entries.FindLastIndex(IsUnverifiedDelivery);
+            var rechecked = entries
+                .Select((entry, index) => (entry, index))
+                .Any(item => item.index > lastUnverified && IsSuccessfulBatchWait(item.entry));
+            return (lastUnverified >= 0 && !rechecked, rechecked);
+        }
+        catch (JsonException)
+        {
+            return (false, false);
+        }
+    }
+
+    private static bool IsUnverifiedDelivery(JsonElement result) =>
+        result.ValueKind == JsonValueKind.Object
+        && result.TryGetProperty("delivery", out var delivery)
+        && delivery.ValueKind == JsonValueKind.String
+        && delivery.GetString() is "posted_unverified" or "delivery_uncertain";
+
+    private static bool IsSuccessfulBatchWait(JsonElement result) =>
+        result.ValueKind == JsonValueKind.Object
+        && result.TryGetProperty("kind", out var kind)
+        && kind.ValueKind == JsonValueKind.String
+        && string.Equals(kind.GetString(), "Wait", StringComparison.OrdinalIgnoreCase)
+        && result.TryGetProperty("ok", out var ok)
+        && ok.ValueKind == JsonValueKind.True;
 
     private static (string Status, string? Target, string? Approval) WriteReceipt(string body, string? ok)
     {
